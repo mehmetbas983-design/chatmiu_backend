@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <style name="LaunchTheme" parent="@android:style/Theme.Black.NoTitleBar">
+        <item name="android:colorBackground">@color/chatmiu_launch_background</item>
+        <item name="android:windowBackground">@color/chatmiu_launch_background</item>
+        <item name="android:windowSplashScreenBackground">@color/chatmiu_launch_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/chatmiu_splash_icon</item>
+    </style>
+</resources>

@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "624764444907",
+    "project_id": "chatmiu",
+    "storage_bucket": "chatmiu.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:624764444907:android:36f2ea9e9f1046eb9c5eae",
+        "android_client_info": {
+          "package_name": "com.chatmiu.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCD6bBnfjb4Vbcp0xu_BBFThONbmTz3EXE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:624764444907:android:72c5dad11a7173ff9c5eae",
+        "android_client_info": {
+          "package_name": "com.example.sohbet_app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCD6bBnfjb4Vbcp0xu_BBFThONbmTz3EXE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

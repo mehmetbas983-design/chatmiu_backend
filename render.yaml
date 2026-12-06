@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: chatmiu-match
+    runtime: docker
+    region: frankfurt
+    plan: free
+    rootDir: tools/chatmiu-media
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    autoDeployTrigger: "off"
+    healthCheckPath: /healthz
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: CHATMIU_READINESS_ONLY
+        value: "false"
+      - key: CHATMIU_CLOUD_MATCH
+        value: pilot
+      - key: CHATMIU_MANAGED_MATCH_TEST
+        value: "true"
+      - key: CHATMIU_MATCH_TEST_PAIR
+        sync: false

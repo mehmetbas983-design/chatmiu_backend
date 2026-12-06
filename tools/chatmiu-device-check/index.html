@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="tr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chatmiu cihaz bağlantı testi</title>
+<style>
+  body { color:#fff; background:#211633; font:16px system-ui; padding:1rem; margin:auto; max-width:42rem }
+  section { background:#362352; border-radius:1rem; padding:1rem; margin:1rem 0 }
+  input, button { font:inherit; border-radius:.5rem; padding:.7rem; margin:.3rem 0 }
+  button { background:#754ac5; color:white; border:0 }
+  button:disabled { opacity:.55 }
+  video { display:block; width:100%; max-height:45vh; background:#130d21; border-radius:.7rem }
+</style>
+<h1>Kamera ve mikrofon testi</h1>
+<section>
+  <label for="code">Bu telefona ait tek kullanımlık test kodu</label>
+  <input id="code" type="password" autocomplete="off" autocapitalize="none" maxlength="32">
+  <button id="connect">Bağlan</button>
+  <p id="status" role="status">Odaya bağlanmak için test kodunu girin.</p>
+  <button id="camera" disabled>Kamerayı aç</button>
+  <button id="microphone" disabled>Mikrofonu aç</button>
+  <button id="sound" disabled>Sesi oynat</button>
+  <button id="end" disabled>Bağlantıyı kapat</button>
+</section>
+<section>
+  <p id="video">Gelen görüntü bekleniyor.</p>
+  <p id="audio">Gelen ses bekleniyor.</p>
+  <div id="remote"></div>
+</section>
+<script src="https://cdn.jsdelivr.net/npm/livekit-client@2.25.0/dist/livekit-client.umd.min.js" integrity="sha384-mgnUpkmaZcOb1YpuYfvc9oPtGiRL7gqnGGzj6BUPIv1Sd4MuYXyl0CJ0hYjGUg0z" crossorigin="anonymous"></script>
+<script nonce="__SCRIPT_NONCE__">
+  const byId = id => document.getElementById(id);
+  const [code, connect, status, camera, microphone, sound, end, video, audio, remote] =
+    ['code','connect','status','camera','microphone','sound','end','video','audio','remote'].map(byId);
+  let room;
+  const tracks = { audio: new Set(), video: new Set() };
+
+  function showTracks() {
+    video.textContent = tracks.video.size ? 'Gelen görüntü akışı var.' : 'Gelen görüntü bekleniyor.';
+    audio.textContent = tracks.audio.size ? 'Gelen ses akışı var. Duyulmuyorsa Sesi oynat düğmesine basın.' : 'Gelen ses bekleniyor.';
+  }
+
+  function controls(connected) {
+    for (const button of [camera,microphone,sound,end]) button.disabled = !connected;
+  }
+
+  connect.onclick = async () => {
+    if (!/^[0-9a-f]{32}$/.test(code.value.trim())) {
+      status.textContent = 'Bu telefon için gösterilen test kodunu girin.';
+      return;
+    }
+    connect.disabled = true;
+    status.textContent = 'Bağlanılıyor…';
+    try {
+      const response = await fetch('/join', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({code:code.value.trim()}),
+      });
+      if (!response.ok) throw new Error('invite');
+      const grant = await response.json();
+      code.value = '';
+      const { Room, RoomEvent } = LivekitClient;
+      room = new Room({ adaptiveStream:true, dynacast:true });
+      room.on(RoomEvent.TrackSubscribed, track => {
+        if (!(track.kind in tracks)) return;
+        tracks[track.kind].add(track);
+        const element = track.attach();
+        element.autoplay = true;
+        element.playsInline = true;
+        remote.append(element);
+        showTracks();
+      });
+      room.on(RoomEvent.TrackUnsubscribed, track => {
+        tracks[track.kind]?.delete(track);
+        track.detach().forEach(element => element.remove());
+        showTracks();
+      });
+      room.on(RoomEvent.Reconnecting, () => { status.textContent = 'Yeniden bağlanılıyor…'; });
+      room.on(RoomEvent.Reconnected, () => { status.textContent = 'Yeniden bağlandı.'; });
+      room.on(RoomEvent.Disconnected, () => {
+        controls(false);
+        tracks.video.clear();
+        tracks.audio.clear();
+        remote.replaceChildren();
+        showTracks();
+        status.textContent = 'Bağlantı kapandı. Yeni test için yeni kod gerekir.';
+      });
+      await room.connect(grant.url, grant.token);
+      controls(true);
+      status.textContent = 'Bağlandı. Kamera ve mikrofonu düğmelerle açabilirsiniz.';
+    } catch (error) {
+      await room?.disconnect().catch(() => {});
+      controls(false);
+      connect.disabled = false;
+      status.textContent = error.message === 'invite'
+        ? 'Test kodu geçersiz, kullanılmış veya süresi dolmuş.'
+        : 'Odaya bağlanılamadı. Gerekirse sunucudan yeni test kodu alın.';
+    }
+  };
+
+  async function toggle(button, kind) {
+    if (!room || button.disabled) return;
+    button.disabled = true;
+    try {
+      const participant = room.localParticipant;
+      if (kind === 'camera') {
+        await participant.setCameraEnabled(!participant.isCameraEnabled);
+        button.textContent = participant.isCameraEnabled ? 'Kamerayı kapat' : 'Kamerayı aç';
+      } else {
+        await participant.setMicrophoneEnabled(!participant.isMicrophoneEnabled);
+        button.textContent = participant.isMicrophoneEnabled ? 'Mikrofonu kapat' : 'Mikrofonu aç';
+      }
+    } catch {
+      status.textContent = 'Cihaz iznini ve kamera veya mikrofonun kullanılabilirliğini kontrol edin.';
+    } finally {
+      button.disabled = room.state !== 'connected';
+    }
+  }
+
+  camera.onclick = () => toggle(camera, 'camera');
+  microphone.onclick = () => toggle(microphone, 'microphone');
+  sound.onclick = async () => {
+    try { await room.startAudio(); }
+    catch { status.textContent = 'Ses oynatılamadı.'; }
+  };
+  end.onclick = () => room.disconnect();
+</script>

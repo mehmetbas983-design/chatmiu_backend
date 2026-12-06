@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!package.json
+!package-lock.json
+!deployment.mjs
+!match_server.mjs
+!match_http.mjs
+!match.mjs
+!match_countries.mjs
+!match_video.mjs
+!match_age.mjs
+!cloud_connectivity_check.mjs

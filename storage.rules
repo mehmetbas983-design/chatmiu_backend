@@ -1,0 +1,16 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /profilePhotos/{uid}/avatar {
+      function owner() {
+        return request.auth != null && request.auth.uid == uid;
+      }
+
+      allow get: if owner();
+      allow create, update: if owner()
+        && request.resource.size > 0
+        && request.resource.size <= 1048576
+        && request.resource.contentType in ['image/jpeg', 'image/png'];
+    }
+  }
+}

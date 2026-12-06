@@ -1,0 +1,6 @@
+# Key properties template for Chatmiu release signing
+# Copy this file to android/key.properties and set your keystore details
+storePassword=YOUR_KEYSTORE_PASSWORD
+keyPassword=YOUR_KEY_PASSWORD
+keyAlias=upload
+storeFile=upload-keystore.jks

@@ -1,0 +1,752 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function owner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function admin() {
+      return request.auth != null && request.auth.token.get('admin', false) == true;
+    }
+
+    function moderationPath(uid) {
+      return /databases/$(database)/documents/accountModeration/$(uid);
+    }
+
+    function auditPath(id) {
+      return /databases/$(database)/documents/adminAudit/$(id);
+    }
+
+    function profilePath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function suspended(uid) {
+      return exists(moderationPath(uid)) && get(moderationPath(uid)).data.suspended == true;
+    }
+
+    function liveDemoReportPath(reporter, peer) {
+      let reportId = reporter + '_' + peer;
+      return /databases/$(database)/documents/liveDemoReports/$(reportId);
+    }
+
+    function validLiveReportStatus(entry) {
+      return entry.contact is string && entry.contact.matches('^[a-zA-Z0-9]{1,128}$')
+        && entry.status in ['pending', 'reviewed', 'resolved']
+        && exists(liveDemoReportPath(entry.targetUid, entry.contact));
+    }
+
+    function validAudit(id, entry) {
+      return entry.keys().hasOnly(['kind', 'targetUid', 'actorUid', 'createdAt', 'contact', 'status'])
+        && entry.actorUid == request.auth.uid
+        && entry.targetUid is string && entry.targetUid.size() > 0 && entry.targetUid.size() <= 128
+        && exists(profilePath(entry.targetUid))
+        && entry.createdAt == request.time
+        && ((entry.kind == 'reportStatus'
+            && entry.contact in ['deniz', 'ece', 'mert']
+            && entry.status in ['pending', 'reviewed', 'resolved']
+            && entry.contact in get(profilePath(entry.targetUid)).data.get('demoReports', {}))
+          || (entry.kind == 'liveReportStatus'
+            && entry.targetUid.matches('^[a-zA-Z0-9]{1,128}$')
+            && validLiveReportStatus(entry))
+          || (entry.kind in ['warning', 'suspension', 'restore']
+            && !entry.keys().hasAny(['contact', 'status'])
+            && entry.targetUid != request.auth.uid
+            && getAfter(moderationPath(entry.targetUid)).data.auditId == id));
+    }
+
+    function validModeration(uid, state) {
+      return state.keys().hasOnly(['suspended', 'auditId', 'lastAction'])
+        && state.auditId is string && state.auditId.matches('^[a-zA-Z0-9]{20}$')
+        && state.suspended is bool
+        && state.lastAction in ['warning', 'suspension', 'restore']
+        && state.suspended == (state.lastAction == 'warning'
+          ? suspended(uid) : state.lastAction == 'suspension')
+        && !exists(auditPath(state.auditId))
+        && getAfter(auditPath(state.auditId)).data.targetUid == uid
+        && getAfter(auditPath(state.auditId)).data.kind == state.lastAction
+        && getAfter(auditPath(state.auditId)).data.actorUid == request.auth.uid
+        && getAfter(auditPath(state.auditId)).data.createdAt == request.time;
+    }
+
+    function validNewDemoReport(entry) {
+      return entry is map
+        && entry.keys().hasOnly(['reason', 'description', 'createdAt'])
+        && validDemoReportContent(entry);
+    }
+
+    function validDemoReportContent(entry) {
+      return entry.reason in ['spam', 'harassment', 'inappropriateContent', 'fakeProfile', 'other']
+        && entry.get('description', '') is string
+        && entry.get('description', '').size() <= 500
+        && entry.createdAt == request.time;
+    }
+
+    function preservesDemoReport(before, after, contact) {
+      return contact in before
+        ? contact in after && after[contact] == before[contact]
+        : !(contact in after) || validNewDemoReport(after[contact]);
+    }
+
+    function validDemoReports() {
+      let before = resource == null ? {} : resource.data.get('demoReports', {});
+      let after = request.resource.data.get('demoReports', {});
+      return before == after || (before is map && after is map
+        && after.diff(before).affectedKeys().hasOnly(['deniz', 'ece', 'mert'])
+        && preservesDemoReport(before, after, 'deniz')
+        && preservesDemoReport(before, after, 'ece')
+        && preservesDemoReport(before, after, 'mert'));
+    }
+
+    function chatmiuAccount() {
+      return request.auth != null && !suspended(request.auth.uid);
+    }
+
+    function supportEnabled() {
+      return get(/databases/$(database)/documents/chatmiuSupportConfig/live).data.enabled == true;
+    }
+
+    function supportStaff() {
+      return chatmiuAccount() && request.auth.token.get('admin', false) == true
+        && request.auth.token.get('supportAgent', false) == true;
+    }
+
+    match /chatmiuSupportPresence/{uid} {
+      allow list: if chatmiuAccount() && supportEnabled() && request.query.limit <= 100;
+      allow create, update: if owner(uid) && supportStaff() && supportEnabled()
+        && request.resource.data.keys().hasOnly(['seenAt'])
+        && request.resource.data.seenAt == request.time;
+      allow delete: if owner(uid) && supportStaff() && supportEnabled();
+    }
+
+    match /chatmiuSupportTickets/{ticket} {
+      function ticketPath() {
+        return /databases/$(database)/documents/chatmiuSupportTickets/$(ticket);
+      }
+
+      function eventPath(event) {
+        return /databases/$(database)/documents/chatmiuSupportTickets/$(ticket)/events/$(event);
+      }
+
+      function viewer(data) {
+        return supportEnabled() && chatmiuAccount() && (owner(data.owner) || supportStaff());
+      }
+
+      function validEvent(data) {
+        return data.keys().hasOnly(['kind', 'body', 'actor', 'createdAt'])
+          && (data.actor == request.auth.uid || data.actor == 'chatmiu_system') && data.createdAt == request.time
+          && data.body is string && data.body.size() <= 2000
+          && (data.kind == 'message' && data.body.matches('(?s).*[^[:space:]].*')
+            || data.kind == 'status' && supportStaff()
+              && data.body in ['waiting', 'reviewing', 'answered', 'resolved']);
+      }
+
+      function appended(data) {
+        let path = eventPath(data.lastEvent);
+        let event = getAfter(path).data;
+        return !exists(path) && validEvent(event)
+          && data.updatedAt == request.time
+          && (event.kind == 'message'
+            && (supportStaff()
+              && data.status == 'answered'
+              && data.lastUserEvent == resource.data.lastUserEvent
+              && data.staffReadEvent == data.lastUserEvent
+              || !supportStaff() && data.status == 'waiting'
+                && data.lastUserEvent == data.lastEvent
+                && data.staffReadEvent == resource.data.staffReadEvent)
+            || event.kind == 'status' && event.body == data.status
+              && data.lastUserEvent == resource.data.lastUserEvent
+              && data.staffReadEvent == data.lastUserEvent);
+      }
+
+      allow get: if viewer(resource.data);
+      allow list: if viewer(resource.data) && request.query.limit <= 100;
+      allow create: if supportEnabled() && chatmiuAccount() && owner(request.resource.data.owner)
+        && ticket.matches('^[a-zA-Z0-9]{20}$')
+        && request.resource.data.keys().hasOnly(['owner','category','status','updatedAt',
+          'lastEvent','lastUserEvent','staffReadEvent'])
+        && request.resource.data.category in ['account','payment','technical','safety','reports','other']
+        && request.resource.data.status == 'waiting'
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.lastUserEvent == request.resource.data.lastEvent
+        && request.resource.data.staffReadEvent == ''
+        && validEvent(getAfter(eventPath(request.resource.data.lastEvent)).data)
+        && getAfter(eventPath(request.resource.data.lastEvent)).data.kind == 'message';
+      allow update: if viewer(resource.data) && (
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status','updatedAt','lastEvent','lastUserEvent','staffReadEvent'])
+          && resource.data.status != 'resolved' && appended(request.resource.data)
+        || supportStaff() && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['staffReadEvent'])
+          && request.resource.data.staffReadEvent == resource.data.lastUserEvent);
+
+      match /events/{event} {
+        allow list: if viewer(get(ticketPath()).data) && request.query.limit <= 100;
+        allow create: if event.matches('^[a-zA-Z0-9]{20}$')
+          && viewer(getAfter(ticketPath()).data) && validEvent(request.resource.data)
+          && getAfter(ticketPath()).data.lastEvent == event
+          && getAfter(ticketPath()).data.updatedAt == request.time;
+      }
+    }
+
+    function decorationOwner(uid) {
+      return owner(uid) && chatmiuAccount()
+        && get(profilePath(uid)).data.get('declaredAdult', false) == true;
+    }
+
+    match /chatmiuDecorations/{uid} {
+      function validDaily(total) {
+        return request.resource.data.keys().hasOnly(['dailyCount', 'claimedAt'])
+          && request.resource.data.dailyCount is int
+          && request.resource.data.dailyCount == total
+          && total <= 7 && request.resource.data.claimedAt == request.time;
+      }
+
+      allow get: if decorationOwner(uid);
+      allow create: if decorationOwner(uid) && validDaily(1);
+      allow update: if decorationOwner(uid) && validValidUpdate();
+
+      function validValidUpdate() {
+        return request.resource.data.keys().hasOnly(['dailyCount', 'claimedAt'])
+          && request.resource.data.dailyCount is int
+          && request.resource.data.dailyCount == resource.data.dailyCount + 1
+          && request.resource.data.dailyCount <= 7
+          && request.resource.data.claimedAt == request.time;
+      }
+
+      match /display/{id} {
+        function ownedGift(gift) {
+          let dailyGifts = ['day1', 'day2', 'day3', 'day4', 'day5', 'day6', 'aurora'];
+          let calendar = /databases/$(database)/documents/chatmiuDecorations/$(uid);
+          return (gift in ['privacy', 'guidelines', 'profile', 'interests']
+              && exists(/databases/$(database)/documents/chatmiuDecorations/$(uid)/tasks/$(gift)))
+            || (gift in dailyGifts && exists(calendar)
+              && dailyGifts[0:get(calendar).data.dailyCount].hasAny([gift]));
+        }
+
+        allow get, delete: if id == 'profile' && decorationOwner(uid);
+        allow create, update: if id == 'profile' && decorationOwner(uid)
+          && request.resource.data.keys().hasOnly(['gift'])
+          && request.resource.data.gift is string && ownedGift(request.resource.data.gift);
+      }
+
+      match /tasks/{task} {
+        allow read: if decorationOwner(uid);
+        allow create: if decorationOwner(uid)
+          && task in ['privacy', 'guidelines', 'profile', 'interests']
+          && (task != 'profile' || get(profilePath(uid)).data.get('bio', '').matches('(?s).*[^[:space:]].*'))
+          && request.resource.data.keys().hasOnly(['claimedAt'])
+          && request.resource.data.claimedAt == request.time;
+      }
+    }
+
+    function verifiedBroadcastAdult(uid) {
+      return get(/databases/$(database)/documents/chatmiuCreatorEligibility/$(uid))
+        .data.get('adultVerified', false) == true;
+    }
+
+    function canJoinChatmiuLive(broadcastId) {
+      let listing = /databases/$(database)/documents/chatmiuLive/$(broadcastId);
+      let host = get(listing).data.hostUid;
+      let membership = /databases/$(database)/documents/chatmiuBroadcastMembers/$(broadcastId)/users/$(request.auth.uid);
+      return chatmiuAccount() && !suspended(host)
+        && verifiedBroadcastAdult(request.auth.uid) && verifiedBroadcastAdult(host)
+        && get(listing).data.confirmedAt + duration.value(30, 's') > request.time
+        && get(membership).data.expiresAt > request.time
+        && get(membership).data.get('blocked', false) == false
+        && !exists(demoBlockPath(host, request.auth.uid))
+        && !exists(demoBlockPath(request.auth.uid, host));
+    }
+
+    function validChatmiuComment(comment) {
+      return comment.keys().hasOnly(['authorUid', 'text', 'createdAt'])
+        && comment.authorUid == request.auth.uid
+        && comment.text is string && comment.text.size() <= 400
+        && comment.text.matches('(?s).*[^[:space:]].*')
+        && comment.createdAt == request.time;
+    }
+
+    match /chatmiuLive/{broadcastId} {
+      allow get, list: if request.auth != null;
+      allow create: if request.auth != null;
+      allow update: if request.auth != null;
+      allow delete: if request.auth != null;
+
+      match /comments/{commentId} {
+        allow get, list: if request.auth != null;
+        allow create: if request.auth != null;
+        allow delete: if request.auth != null;
+      }
+    }
+
+    match /chatmiuBroadcastMembers/{broadcastId}/users/{uid} {
+      allow get, list: if chatmiuAccount();
+      allow create, update: if chatmiuAccount() && owner(uid);
+      allow delete: if chatmiuAccount() && owner(uid);
+    }
+
+    match /chatmiuProfileFollows/{edge} {
+      function eligible(uid) {
+        return !suspended(uid)
+          && get(profilePath(uid)).data.get('declaredAdult', false) == true
+          && get(profilePath(uid)).data.get('declaredGender', '') in ['male', 'female'];
+      }
+
+      function participant(data) {
+        return request.auth != null
+          && (owner(data.from) || owner(data.to));
+      }
+
+      function unblocked(data) {
+        return !exists(demoBlockPath(data.from, data.to))
+          && !exists(demoBlockPath(data.to, data.from));
+      }
+
+      function validPair(data) {
+        return data.from is string && data.to is string
+          && data.from.matches('^[a-zA-Z0-9_-]{1,128}$')
+          && data.to.matches('^[a-zA-Z0-9_-]{1,128}$')
+          && data.from != data.to && edge == data.from + ':' + data.to
+          && eligible(data.from) && eligible(data.to) && unblocked(data);
+      }
+
+      allow get, list: if participant(resource.data) && eligible(request.auth.uid);
+      allow create: if owner(request.resource.data.from)
+        && request.resource.data.keys().hasOnly(['from', 'to', 'status', 'createdAt'])
+        && validPair(request.resource.data)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.status == (
+          get(profilePath(request.resource.data.to)).data.get('privacy_private', true)
+            ? 'pending' : 'accepted');
+      allow update: if owner(resource.data.to) && resource.data.status == 'pending'
+        && validPair(resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status == 'accepted';
+      function removingMissingEdgeWithBlock() {
+        let pair = edge.split(':');
+        return resource == null && request.auth != null && pair.size() == 2
+          && ((owner(pair[0]) && existsAfter(demoBlockPath(pair[0], pair[1])))
+            || (owner(pair[1]) && existsAfter(demoBlockPath(pair[1], pair[0]))));
+      }
+
+      allow delete: if (participant(resource.data) && eligible(request.auth.uid))
+        || removingMissingEdgeWithBlock();
+    }
+
+    match /chatmiuFollows/{publisher}/followers/{uid} {
+      allow get: if owner(uid) && chatmiuAccount();
+      allow create: if owner(uid) && chatmiuAccount() && uid != publisher
+        && !suspended(publisher)
+        && !exists(demoBlockPath(publisher, uid))
+        && !exists(demoBlockPath(uid, publisher))
+        && get(/databases/$(database)/documents/chatmiuCreatorEligibility/$(publisher)).data.broadcastAllowed == true
+        && request.resource.data.keys().hasOnly(['createdAt'])
+        && request.resource.data.createdAt == request.time;
+      allow delete: if owner(uid) && chatmiuAccount();
+    }
+
+    match /chatmiuVideoReports/{reportId} {
+      allow get, list: if admin();
+    }
+
+    match /chatmiuBroadcastReports/{reportId} {
+      allow get, list: if admin();
+      allow update: if admin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reviewedBy', 'reviewedAt'])
+        && request.resource.data.status in ['pending', 'reviewed', 'resolved']
+        && request.resource.data.reviewedBy == request.auth.uid
+        && request.resource.data.reviewedAt == request.time;
+    }
+
+    match /chatmiuCreatorStats/{uid} {
+      allow get: if chatmiuAccount() || admin();
+    }
+
+    match /chatmiuBroadcastHistory/{uid}/entries/{broadcastId} {
+      allow get, list: if admin() || owner(uid) && chatmiuAccount();
+    }
+
+    match /chatmiuWallets/{uid} {
+      allow get: if admin() || owner(uid) && chatmiuAccount();
+      allow list: if admin();
+      allow create: if owner(uid) && chatmiuAccount()
+        && request.resource.data.bonus == 0 && request.resource.data.purchased == 0;
+      allow update: if owner(uid) && chatmiuAccount()
+        && request.resource.data.bonus <= resource.data.bonus
+        && request.resource.data.purchased <= resource.data.purchased;
+
+      match /ledger/{entry} {
+        allow get, list: if admin() || owner(uid) && chatmiuAccount();
+        allow create: if owner(uid) && chatmiuAccount();
+      }
+    }
+
+    function validRevenuePolicy(policy) {
+      return policy.keys().hasOnly(['platform', 'reserve', 'host', 'updatedAt'])
+        && policy.platform is int && policy.platform >= 0 && policy.platform <= 100
+        && policy.reserve is int && policy.reserve >= 0 && policy.reserve <= 100
+        && policy.host is int && policy.host >= 0 && policy.host <= 100
+        && policy.platform + policy.reserve + policy.host == 100
+        && policy.updatedAt == request.time;
+    }
+
+    match /chatmiuConfig/revenue {
+      allow get: if admin();
+      allow create, update: if admin() && validRevenuePolicy(request.resource.data);
+    }
+
+    match /chatmiuGiftPrices/{giftId} {
+      allow get, list: if chatmiuAccount() || admin();
+      allow create, update: if admin()
+        && giftId.matches('^gift_([1-9]|[1-9][0-9]|1[01][0-9]|120)$')
+        && request.resource.data.keys().hasOnly(['price', 'updatedAt'])
+        && request.resource.data.price is int
+        && request.resource.data.price >= 1 && request.resource.data.price <= 2500
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    match /chatmiuEarnings/{uid} {
+      allow get: if admin() || owner(uid) && chatmiuAccount();
+      allow list: if admin();
+    }
+
+    match /chatmiuDailyRequests/{uid}/days/{day} {
+      allow get: if owner(uid) && chatmiuAccount();
+      allow create: if owner(uid) && chatmiuAccount()
+        && request.resource.data.keys().hasOnly(['requestedAt', 'processedAt'])
+        && request.resource.data.requestedAt == request.time
+        && request.resource.data.processedAt == null
+        && day == string(int(request.time.toMillis() / 86400000));
+    }
+
+    function validAdultDeclaration() {
+      let before = resource == null ? {} : resource.data;
+      let after = request.resource.data;
+      return (after.get('declaredAdult', false) == false && !('adultDeclaredAt' in after))
+        || (after.get('declaredAdult', false) == true
+          && (before.get('declaredAdult', false) == true
+            ? after.adultDeclaredAt == before.adultDeclaredAt
+            : after.adultDeclaredAt == request.time));
+    }
+
+    function validUserProfile() {
+      let before = resource == null ? {} : resource.data;
+      let after = request.resource.data;
+      let changed = after.diff(before).affectedKeys();
+      let blocked = after.get('blockedDemoContactIds', []);
+      return changed.hasOnly([
+          'username', 'bio', 'profileImage', 'createdAt', 'declaredGender',
+          'declaredAdult', 'adultDeclaredAt', 'birthDate', 'age', 'demoReports', 'blockedDemoContactIds',
+          'privacy_private', 'privacy_online', 'privacy_read', 'privacy_typing',
+          'notifications_messages', 'notifications_matches', 'notifications_announcements',
+          'vip', 'vipStartedAt', 'coins', 'unlockedVisitorsUntil'
+        ])
+        && (!changed.hasAny(['createdAt']) ||
+          (resource == null && after.createdAt == request.time))
+        && (!changed.hasAny(['declaredGender']) ||
+          (!('declaredGender' in before) && after.declaredGender in ['male', 'female']))
+        && (!changed.hasAny(['username']) || after.get('username', '') is string)
+        && (!changed.hasAny(['bio']) || after.get('bio', '') is string)
+        && (!changed.hasAny(['profileImage']) || after.get('profileImage', b'') is bytes)
+        && (!changed.hasAny(['blockedDemoContactIds']) ||
+          (blocked is list && blocked.size() <= 3 && blocked.hasOnly(['deniz', 'ece', 'mert'])))
+        && (!changed.hasAny(['privacy_private']) || after.get('privacy_private', true) is bool)
+        && (!changed.hasAny(['privacy_online']) || after.get('privacy_online', false) is bool)
+        && (!changed.hasAny(['privacy_read']) || after.get('privacy_read', false) is bool)
+        && (!changed.hasAny(['privacy_typing']) || after.get('privacy_typing', true) is bool)
+        && (!changed.hasAny(['notifications_messages']) || after.get('notifications_messages', true) is bool)
+        && (!changed.hasAny(['notifications_matches']) || after.get('notifications_matches', true) is bool)
+        && (!changed.hasAny(['notifications_announcements']) ||
+          after.get('notifications_announcements', false) is bool)
+        && (!changed.hasAny(['vip']) || after.get('vip', false) is bool)
+        && (!changed.hasAny(['vipStartedAt']) || after.vipStartedAt == request.time)
+        && validDemoReports() && validAdultDeclaration();
+    }
+
+    match /users/{userId} {
+      allow get: if admin() || owner(userId) && !suspended(userId);
+      allow list: if admin();
+      allow create, update: if owner(userId) && !suspended(userId) && validUserProfile();
+
+      match /visitors/{visitorId} {
+        allow get, list: if owner(userId) && (
+          get(profilePath(userId)).data.get('vip', false) == true ||
+          (get(profilePath(userId)).data.get('unlockedVisitorsUntil', null) != null &&
+           get(profilePath(userId)).data.unlockedVisitorsUntil > request.time)
+        );
+        allow create, update: if chatmiuAccount() && owner(visitorId) && visitorId != userId
+          && request.resource.data.keys().hasOnly(['visitorUid', 'visitorName', 'visitedAt'])
+          && request.resource.data.visitorUid == request.auth.uid
+          && request.resource.data.visitedAt == request.time;
+      }
+    }
+
+    match /accountModeration/{uid} {
+      allow get: if owner(uid) || admin();
+      allow list: if admin();
+      allow create, update: if admin() && validModeration(uid, request.resource.data);
+    }
+
+    match /adminAudit/{id} {
+      allow read: if admin();
+      allow create: if admin() && id.matches('^[a-zA-Z0-9]{20}$')
+        && validAudit(id, request.resource.data);
+    }
+
+    function demoChatAllowed(uid) {
+      return uid == 'chatmiu_system' || exists(/databases/$(database)/documents/demoChatAccess/$(uid));
+    }
+
+    function activeDemo() {
+      return request.auth != null && demoChatAllowed(request.auth.uid)
+        && !suspended(request.auth.uid);
+    }
+
+    match /demoChatAccess/{uid} {
+      allow get, create, update: if owner(uid) || (request.auth != null && uid == 'chatmiu_system');
+    }
+
+    match /chatmiuStories/{storyId} {
+      allow get, list: if chatmiuAccount();
+      allow create: if chatmiuAccount() && request.resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['uid', 'image', 'viewCount', 'createdAt'])
+        && request.resource.data.image is string && request.resource.data.image.size() <= 3000000
+        && request.resource.data.viewCount is int
+        && request.resource.data.createdAt == request.time;
+      allow update: if chatmiuAccount() && resource.data.uid == request.auth.uid;
+      allow delete: if chatmiuAccount() && resource.data.uid == request.auth.uid;
+
+      match /viewers/{viewerId} {
+        allow get, list: if chatmiuAccount();
+        allow create, update: if chatmiuAccount() && viewerId == request.auth.uid
+          && request.resource.data.keys().hasOnly(['viewerUid', 'viewerName', 'viewedAt'])
+          && request.resource.data.viewerUid == request.auth.uid
+          && request.resource.data.viewedAt == request.time;
+      }
+    }
+
+    function sharesDemoPresence(uid) {
+      return get(profilePath(uid)).data.get('privacy_online', false) == true;
+    }
+
+    function canSeeDemoPresence(uid) {
+      return activeDemo()
+        && demoChatAllowed(uid) && !suspended(uid)
+        && exists(demoMemberPath(uid))
+        && exists(demoMemberPath(request.auth.uid))
+        && sharesDemoPresence(uid)
+        && !exists(demoBlockPath(uid, request.auth.uid))
+        && !exists(demoBlockPath(request.auth.uid, uid));
+    }
+
+    match /demoPresence/{uid}/sessions/{sessionId} {
+      allow get, list: if canSeeDemoPresence(uid);
+      allow create, update: if activeDemo() && owner(uid)
+        && sharesDemoPresence(uid)
+        && sessionId.matches('^[a-zA-Z0-9]{20}$')
+        && request.resource.data.keys().hasOnly(['seenAt'])
+        && request.resource.data.seenAt == request.time;
+      allow delete: if owner(uid);
+    }
+
+    function demoMemberPath(uid) {
+      return /databases/$(database)/documents/demoChatMembers/$(uid);
+    }
+
+    function demoBlockPath(uid, peer) {
+      return /databases/$(database)/documents/demoChatBlocks/$(uid)/peers/$(peer);
+    }
+
+    function chatPath(chatId) {
+      return /databases/$(database)/documents/demoChats/$(chatId);
+    }
+
+    function demoParticipant(members) {
+      return activeDemo() && request.auth.uid in members
+        && exists(demoMemberPath(request.auth.uid));
+    }
+
+    function validDemoChat(chatId, chat) {
+      return chat.keys().hasOnly(['members'])
+        && chat.members is list && chat.members.size() == 2
+        && chat.members[0] is string && chat.members[1] is string
+        && (chat.members[0] == 'chatmiu_system' || chat.members[0].matches('^[a-zA-Z0-9]{1,128}$'))
+        && (chat.members[1] == 'chatmiu_system' || chat.members[1].matches('^[a-zA-Z0-9]{1,128}$'))
+        && chat.members[0] < chat.members[1]
+        && chatId == chat.members[0] + '_' + chat.members[1]
+        && demoParticipant(chat.members)
+        && demoChatAllowed(chat.members[0]) && demoChatAllowed(chat.members[1])
+        && (chat.members[0] == 'chatmiu_system' || exists(demoMemberPath(chat.members[0])))
+        && (chat.members[1] == 'chatmiu_system' || exists(demoMemberPath(chat.members[1])));
+    }
+
+    function demoMessagePath(chatId, id) {
+      return /databases/$(database)/documents/demoChats/$(chatId)/messages/$(id);
+    }
+
+    function validDemoReply(chatId, id) {
+      return id is string && id.matches('^[a-zA-Z0-9]{20}$')
+        && exists(demoMessagePath(chatId, id));
+    }
+
+    function validDemoDeletion(chatId, data) {
+      let marker = data.lastDeletion;
+      return data.diff(resource.data).affectedKeys().hasOnly(['lastDeletion'])
+        && marker is map && marker.keys().hasOnly(['id', 'time'])
+        && marker.id is string && marker.id.matches('^[a-zA-Z0-9]{20}$')
+        && marker.time == request.time
+        && get(demoMessagePath(chatId, marker.id)).data.senderUid == request.auth.uid
+        && !existsAfter(demoMessagePath(chatId, marker.id));
+    }
+
+    function canSendDemoMessage(chatId, message) {
+      let members = get(chatPath(chatId)).data.members;
+      return demoParticipant(members)
+        && message.keys().hasOnly(['senderUid', 'recipientUid', 'text', 'createdAt', 'replyTo'])
+        && (!('replyTo' in message) || validDemoReply(chatId, message.replyTo))
+        && message.recipientUid in members
+        && (message.senderUid == request.auth.uid && message.recipientUid != request.auth.uid
+          || message.senderUid == 'chatmiu_system' && message.senderUid in members
+            && message.recipientUid == request.auth.uid)
+        && message.text is string && message.text.size() > 0 && message.text.size() <= 2000
+        && message.createdAt == request.time
+        && demoChatAllowed(message.recipientUid) && !suspended(message.recipientUid)
+        && !exists(demoBlockPath(request.auth.uid, message.recipientUid))
+        && !exists(demoBlockPath(message.recipientUid, request.auth.uid));
+    }
+
+    function canUseDemoTyping(chatId, uid) {
+      let members = get(chatPath(chatId)).data.members;
+      let peer = members[0] == request.auth.uid ? members[1] : members[0];
+      return demoParticipant(members) && uid in members
+        && get(profilePath(uid)).data.get('privacy_typing', true) == true
+        && demoChatAllowed(peer) && !suspended(peer)
+        && !exists(demoBlockPath(request.auth.uid, peer))
+        && !exists(demoBlockPath(peer, request.auth.uid));
+    }
+
+    function ownsLiveReport(reportId) {
+      return request.auth != null && request.auth.uid.matches('^[a-zA-Z0-9]{1,128}$')
+        && reportId.matches('^' + request.auth.uid + '_[a-zA-Z0-9]{1,128}$');
+    }
+
+    match /liveDemoReports/{reportId} {
+      allow get: if admin() || (activeDemo() && ownsLiveReport(reportId));
+      allow list: if admin();
+      allow create: if activeDemo() && ownsLiveReport(reportId)
+        && request.resource.data.keys().hasOnly(['peerUid', 'chatId', 'reason', 'description', 'createdAt'])
+        && validDemoReportContent(request.resource.data)
+        && request.resource.data.keys().hasAll(['peerUid', 'chatId'])
+        && request.resource.data.peerUid is string
+        && reportId == request.auth.uid + '_' + request.resource.data.peerUid
+        && request.resource.data.chatId is string
+        && request.resource.data.chatId.matches('^[a-zA-Z0-9]{1,128}_[a-zA-Z0-9]{1,128}$')
+        && request.resource.data.peerUid != request.auth.uid
+        && demoParticipant(get(chatPath(request.resource.data.chatId)).data.members)
+        && request.resource.data.peerUid in get(chatPath(request.resource.data.chatId)).data.members;
+    }
+
+    match /demoChatMembers/{uid} {
+      allow get, list: if activeDemo();
+      allow create, update: if (activeDemo() || (request.auth != null && exists(profilePath(request.auth.uid))))
+        && (owner(uid) || uid == 'chatmiu_system')
+        && request.resource.data.keys().hasOnly(['label'])
+        && request.resource.data.label is string
+        && request.resource.data.label.size() > 0 && request.resource.data.label.size() <= 40;
+    }
+
+    match /demoChatBlocks/{uid}/peers/{peer} {
+      allow get, list: if activeDemo() && owner(uid);
+      allow create, update: if activeDemo() && owner(uid) && uid != peer
+        && exists(demoMemberPath(uid)) && exists(demoMemberPath(peer))
+        && request.resource.data.keys().hasOnly(['label'])
+        && request.resource.data.label == get(demoMemberPath(peer)).data.label
+        && !existsAfter(/databases/$(database)/documents/chatmiuProfileFollows/$(uid + ':' + peer))
+        && !existsAfter(/databases/$(database)/documents/chatmiuProfileFollows/$(peer + ':' + uid));
+      allow delete: if activeDemo() && owner(uid);
+    }
+
+    match /demoChatReads/{uid}/threads/{chatId} {
+      allow get, list: if owner(uid) && activeDemo();
+      allow create, update: if owner(uid)
+        && demoParticipant(get(chatPath(chatId)).data.members)
+        && request.resource.data.keys().hasOnly(['through'])
+        && request.resource.data.through is timestamp
+        && request.resource.data.through <= request.time
+        && (resource == null || request.resource.data.through >= resource.data.through);
+    }
+
+    match /demoChats/{chatId} {
+      allow get, list: if demoParticipant(resource.data.members);
+      allow create: if validDemoChat(chatId, request.resource.data);
+      // Conversation creation and the opening fee are committed together by the server.
+      allow update: if demoParticipant(resource.data.members)
+        && (request.resource.data == resource.data
+          || validDemoDeletion(chatId, request.resource.data));
+
+      match /typing/{uid}/sessions/{sessionId} {
+        allow get, list: if canUseDemoTyping(chatId, uid);
+        allow create, update: if owner(uid) && canUseDemoTyping(chatId, uid)
+          && sessionId.matches('^[a-zA-Z0-9]{20}$')
+          && request.resource.data.keys().hasOnly(['updatedAt'])
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if owner(uid) && uid in get(chatPath(chatId)).data.members;
+      }
+
+      match /messages/{messageId} {
+        allow get, list: if demoParticipant(get(chatPath(chatId)).data.members);
+        allow create: if canSendDemoMessage(chatId, request.resource.data);
+        allow delete: if demoParticipant(get(chatPath(chatId)).data.members)
+          && resource.data.senderUid == request.auth.uid
+          && getAfter(chatPath(chatId)).data.lastDeletion.id == messageId
+          && getAfter(chatPath(chatId)).data.lastDeletion.time == request.time;
+        allow update: if demoParticipant(get(chatPath(chatId)).data.members)
+          && resource.data.recipientUid == request.auth.uid
+          && get(profilePath(request.auth.uid)).data.get('privacy_read', false) == true
+          && !('readAt' in resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readAt'])
+          && request.resource.data.readAt == request.time;
+      }
+    }
+
+    match /chatmiuPosts/{postId} {
+      allow get, list: if request.auth != null;
+      allow create: if request.auth != null
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasAll(['uid', 'authorName', 'country', 'text', 'likes', 'createdAt'])
+        && request.resource.data.createdAt == request.time;
+      allow update: if request.auth != null
+        && (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes'])
+          || resource.data.uid == request.auth.uid);
+      allow delete: if request.auth != null && resource.data.uid == request.auth.uid;
+
+      match /comments/{commentId} {
+        allow get, list: if request.auth != null;
+        allow create: if request.auth != null
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.keys().hasAll(['uid', 'authorName', 'text', 'createdAt'])
+          && request.resource.data.createdAt == request.time;
+        allow delete: if request.auth != null && resource.data.uid == request.auth.uid;
+      }
+    }
+
+    match /chatmiuVoiceRooms/{roomId} {
+      allow get, list: if request.auth != null;
+      allow create: if request.auth != null
+        && request.resource.data.hostUid == request.auth.uid
+        && request.resource.data.keys().hasAll(['title', 'hostUid', 'hostName', 'createdAt', 'participantsCount'])
+        && request.resource.data.createdAt == request.time;
+      allow update: if request.auth != null;
+      allow delete: if request.auth != null && resource.data.hostUid == request.auth.uid;
+
+      match /messages/{messageId} {
+        allow get, list: if request.auth != null;
+        allow create: if request.auth != null
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.keys().hasAll(['uid', 'authorName', 'text', 'createdAt'])
+          && request.resource.data.createdAt == request.time;
+        allow delete: if request.auth != null && resource.data.uid == request.auth.uid;
+      }
+    }
+  }
+}
