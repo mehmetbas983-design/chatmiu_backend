@@ -10,6 +10,9 @@ export function matchHttpHandler({ deployment, auth, db, video }) {
       response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       response.end(JSON.stringify(value));
     };
+    if (['GET', 'HEAD'].includes(request.method) && ['/', '/healthz', '/health'].includes(request.url)) {
+      return send(200, { status: 'ok' });
+    }
     const origin = request.headers.origin;
     if (origin) {
       const originAllowed = deployment.cloud ? origin === deployment.webOrigin
