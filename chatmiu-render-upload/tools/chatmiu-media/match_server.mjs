@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { applicationDefault, initializeApp } from 'firebase-admin/app';
+import { applicationDefault, cert, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
 import { matchHttpHandler } from './match_http.mjs';
@@ -16,18 +16,42 @@ if (!deployment.cloud) {
   process.env.FIRESTORE_EMULATOR_HOST = isolated ? '127.0.0.1:18081' : '127.0.0.1:8081';
 }
 
+function resolveCredential() {
+  if (process.env.FIREBASE_SERVICE_ACCOUNT) {
+    try {
+      return cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT));
+    } catch (err) {
+      console.warn('FIREBASE_SERVICE_ACCOUNT parse hatası:', err.message);
+    }
+  }
+  if (deployment.cloud) {
+    try {
+      return applicationDefault();
+    } catch (err) {
+      console.warn('applicationDefault uyarısı:', err.message);
+    }
+  }
+  return undefined;
+}
+
+const credential = resolveCredential();
 const app = initializeApp({
-  projectId:deployment.projectId,
-  ...(deployment.cloud ? {credential:applicationDefault()} : {}),
+  projectId: deployment.projectId,
+  ...(credential ? { credential } : {}),
 });
 const db = getFirestore(app);
 const auth = getAuth(app);
 const video = !isolated && (!deployment.cloud || deployment.pilot)
   ? videoService(db, process.env.CHATMIU_VIDEO_KEY, process.env.CHATMIU_VIDEO_SECRET, deployment)
   : null;
+
 const server = createServer(matchHttpHandler({ deployment, auth, db, video }));
 server.requestTimeout = 10_000;
-server.listen(isolated ? 0 : deployment.port ?? 8781, deployment.host ?? '127.0.0.1', () => {
+
+const targetPort = isolated ? 0 : deployment.port ?? 8781;
+const targetHost = deployment.host ?? '127.0.0.1';
+
+server.listen(targetPort, targetHost, () => {
   console.log(deployment.cloud ? `Chatmiu bulut eşleşme servisi: ${server.address().port}` :
     `Yerel eşleşme ve test ödeme servisi: ${server.address().port}`);
 });
