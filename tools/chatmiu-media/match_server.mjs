@@ -48,8 +48,8 @@ const video = !isolated && (!deployment.cloud || deployment.pilot)
 const server = createServer(matchHttpHandler({ deployment, auth, db, video }));
 server.requestTimeout = 10_000;
 
-const targetPort = isolated ? 0 : deployment.port ?? 8781;
-const targetHost = deployment.host ?? '127.0.0.1';
+const targetPort = isolated ? 0 : (process.env.PORT ? Number(process.env.PORT) : (deployment.port ?? 8781));
+const targetHost = deployment.cloud || process.env.PORT ? '0.0.0.0' : (deployment.host ?? '127.0.0.1');
 
 server.listen(targetPort, targetHost, () => {
   console.log(deployment.cloud ? `Chatmiu bulut eşleşme servisi: ${server.address().port}` :
