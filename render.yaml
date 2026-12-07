@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: chatmiu-match
+    name: chatmiu_backend
     runtime: docker
     region: frankfurt
     plan: free
@@ -12,11 +12,15 @@ services:
     envVars:
       - key: PORT
         value: "10000"
+      - key: CHATMIU_ENV
+        value: cloud
+      - key: CHATMIU_FIREBASE_PROJECT_ID
+        value: chatmiu
+      - key: CHATMIU_HTTP_BIND
+        value: managed
       - key: CHATMIU_READINESS_ONLY
         value: "false"
       - key: CHATMIU_CLOUD_MATCH
         value: pilot
       - key: CHATMIU_MANAGED_MATCH_TEST
-        value: "true"
-      - key: CHATMIU_MATCH_TEST_PAIR
-        sync: false
+        value: "false"

@@ -3,7 +3,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 COPY deployment.mjs match_server.mjs match_http.mjs match.mjs match_countries.mjs match_video.mjs match_age.mjs cloud_connectivity_check.mjs ./
-ENV NODE_ENV=production CHATMIU_ENV=cloud CHATMIU_FIREBASE_PROJECT_ID=chatmiu CHATMIU_HTTP_BIND=managed CHATMIU_READINESS_ONLY=true PORT=8080
+ENV NODE_ENV=production CHATMIU_ENV=cloud CHATMIU_FIREBASE_PROJECT_ID=chatmiu CHATMIU_HTTP_BIND=managed CHATMIU_READINESS_ONLY=false PORT=10000
 USER node
-EXPOSE 8080
+EXPOSE 10000
 CMD ["node", "match_server.mjs", "--cloud-only"]
