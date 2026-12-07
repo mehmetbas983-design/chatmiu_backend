@@ -4,8 +4,7 @@ services:
     runtime: docker
     region: frankfurt
     plan: free
-    rootDir: tools/chatmiu-media
-    dockerfilePath: ./Dockerfile
+    dockerfilePath: Dockerfile
     dockerContext: .
     autoDeployTrigger: "off"
     healthCheckPath: /healthz
