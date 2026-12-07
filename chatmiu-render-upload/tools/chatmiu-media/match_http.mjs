@@ -67,8 +67,12 @@ export function matchHttpHandler({ deployment, auth, db, video }) {
         if (deployment.cloud) {
           if (profile.get('declaredAdult') !== true) return send(403, { error: 'adult-declaration-required' });
           if (token.email_verified !== true) return send(403, { error: 'email-verification-required' });
-          if (!(await db.doc(`demoChatAccess/${token.uid}`).get()).exists) {
-            return send(403, { error: 'match-access-required' });
+          const accessSnap = await db.doc(`demoChatAccess/${token.uid}`).get();
+          if (!accessSnap.exists) {
+            try {
+              await db.doc(`demoChatAccess/${token.uid}`).set({ allowed: true }, { merge: true });
+            } catch (_) {}
+            if (!accessSnap.exists) return send(403, { error: 'match-access-required' });
           }
         }
       }

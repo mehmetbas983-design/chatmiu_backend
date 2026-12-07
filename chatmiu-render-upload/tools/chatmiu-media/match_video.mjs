@@ -8,7 +8,8 @@ export function videoService(db, key, secret, {
   roomService,
 } = {}) {
   if (!key || !secret) return null;
-  const rtc = roomService ?? new RoomServiceClient(address, key, secret, { requestTimeout: 4 });
+  const rtcHost = address || 'http://127.0.0.1:7894';
+  const rtc = roomService ?? new RoomServiceClient(rtcHost, key, secret, { requestTimeout: 4 });
   const players = testPair ? 'chatmiuTestMatchPlayers' : 'chatmiuMatchPlayers';
   const matches = testPair ? 'chatmiuTestMatches' : 'chatmiuMatches';
   const metadataPrefix = testPair ? 'isolated:' : 'chatmiu-match:';

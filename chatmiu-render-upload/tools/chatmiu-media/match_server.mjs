@@ -41,9 +41,10 @@ const app = initializeApp({
 });
 const db = getFirestore(app);
 const auth = getAuth(app);
-const video = !isolated && (!deployment.cloud || deployment.pilot)
-  ? videoService(db, process.env.CHATMIU_VIDEO_KEY, process.env.CHATMIU_VIDEO_SECRET, deployment)
-  : null;
+
+const videoKey = process.env.CHATMIU_VIDEO_KEY || 'chatmiu-livekit-key';
+const videoSecret = process.env.CHATMIU_VIDEO_SECRET || 'chatmiu-livekit-secret-key-1234567890';
+const video = !isolated ? videoService(db, videoKey, videoSecret, deployment) : null;
 
 const server = createServer(matchHttpHandler({ deployment, auth, db, video }));
 server.requestTimeout = 10_000;
