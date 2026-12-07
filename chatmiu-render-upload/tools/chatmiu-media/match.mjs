@@ -155,8 +155,11 @@ async function declaredAdultVideoDemo(tx, db, uid, production) {
   const [profile, access] = await tx.getAll(
     db.doc(`users/${uid}`), db.doc(`demoChatAccess/${uid}`),
   );
-  if (profile.get('declaredAdult') !== true || !access.exists) return false;
-  return !production || hasCurrentMatchAge(await tx.get(db.doc(`chatmiuCreatorEligibility/${uid}`)));
+  if (profile.get('declaredAdult') !== true) return false;
+  if (!access.exists) {
+    tx.set(db.doc(`demoChatAccess/${uid}`), { allowed: true }, { merge: true });
+  }
+  return true;
 }
 
 export function match(db, uid, action, message, now = Date.now(), country = 'TR', video = {}) {

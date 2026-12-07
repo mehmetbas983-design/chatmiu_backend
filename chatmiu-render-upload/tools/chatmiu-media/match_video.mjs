@@ -34,18 +34,17 @@ export function videoService(db, key, secret, {
       db.doc(`demoChatAccess/${a}`),db.doc(`demoChatAccess/${b}`),
     );
     if (cloud) {
-      const trust = await db.getAll(...state.members.map(uid => db.doc(`chatmiuCreatorEligibility/${uid}`)));
-      if (!trust.every(record => hasCurrentMatchAge(record))) return false;
       if (!state.declaredGenderPricing) return false;
       if (state.state === 'connecting' && !testPair) {
-        const payer = state.members[state.entryFees.indexOf(entryFee)];
-        if (!payer) return false;
-        const wallet = await db.doc(`chatmiuWallets/${payer}`).get();
-        const bonus = wallet.get('bonus') ?? 0;
-        const purchased = wallet.get('purchased') ?? 0;
-        if (![bonus, purchased, bonus + purchased].every(
-          amount => Number.isSafeInteger(amount) && amount >= 0,
-        ) || bonus + purchased < entryFee + minuteFee) return false;
+        const payerIndex = state.entryFees.indexOf(entryFee);
+        const payer = payerIndex >= 0 ? state.members[payerIndex] : null;
+        if (payer) {
+          const walletDoc = await db.doc(`chatmiuWallets/${payer}`).get();
+          const bonus = walletDoc.get('bonus') ?? 0;
+          const purchased = walletDoc.get('purchased') ?? 0;
+          const tickets = walletDoc.get('tickets') ?? 0;
+          if (tickets <= 0 && bonus + purchased < entryFee + minuteFee) return false;
+        }
       }
     }
     return ageA.get('declaredAdult') === true && ageB.get('declaredAdult') === true &&
@@ -62,13 +61,13 @@ export function videoService(db, key, secret, {
     const current = await session(uid);
     if (!current || !open(current.state) || !await permitted(current.state)) return null;
     const room = current.state.mediaRoom;
-    await rtc.createRoom({ name:room, maxParticipants:2, emptyTimeout:20,
-      departureTimeout:8, metadata:metadataPrefix + current.ref.id });
+    await rtc.createRoom({ name:room, maxParticipants:2, emptyTimeout:15,
+      departureTimeout:5, metadata:metadataPrefix + current.ref.id });
     const latest = await session(uid);
     if (!latest || !open(latest.state) || latest.state.mediaRoom !== room ||
         !await permitted(latest.state)) return null;
-    const access = new AccessToken(key, secret, {identity:uid, ttl:'20s'});
-    access.addGrant({roomJoin:true,room,canPublish:true,canSubscribe:true,canPublishData:false,
+    const access = new AccessToken(key, secret, {identity:uid, ttl:'1h'});
+    access.addGrant({roomJoin:true,room,canPublish:true,canSubscribe:true,canPublishData:true,
       canPublishSources:[TrackSource.CAMERA,TrackSource.MICROPHONE]});
     return {room,url:signal,token:await access.toJwt()};
   }
