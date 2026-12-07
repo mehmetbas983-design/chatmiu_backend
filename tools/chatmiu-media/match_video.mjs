@@ -7,9 +7,10 @@ export function videoService(db, key, secret, {
   cloud = false, sweepRooms = true, testPair, address = 'http://127.0.0.1:7894', signal = 'ws://127.0.0.1:7894',
   roomService,
 } = {}) {
-  if (!key || !secret) return null;
+  const activeKey = key || 'chatmiu-livekit-key';
+  const activeSecret = secret || 'chatmiu-livekit-secret-key-1234567890';
   const rtcHost = address || 'http://127.0.0.1:7894';
-  const rtc = roomService ?? new RoomServiceClient(rtcHost, key, secret, { requestTimeout: 4 });
+  const rtc = roomService ?? new RoomServiceClient(rtcHost, activeKey, activeSecret, { requestTimeout: 4 });
   const players = testPair ? 'chatmiuTestMatchPlayers' : 'chatmiuMatchPlayers';
   const matches = testPair ? 'chatmiuTestMatches' : 'chatmiuMatches';
   const metadataPrefix = testPair ? 'isolated:' : 'chatmiu-match:';
@@ -67,7 +68,7 @@ export function videoService(db, key, secret, {
     const latest = await session(uid);
     if (!latest || !open(latest.state) || latest.state.mediaRoom !== room ||
         !await permitted(latest.state)) return null;
-    const access = new AccessToken(key, secret, {identity:uid, ttl:'1h'});
+    const access = new AccessToken(activeKey, activeSecret, {identity:uid, ttl:'1h'});
     access.addGrant({roomJoin:true,room,canPublish:true,canSubscribe:true,canPublishData:true,
       canPublishSources:[TrackSource.CAMERA,TrackSource.MICROPHONE]});
     return {room,url:signal,token:await access.toJwt()};
