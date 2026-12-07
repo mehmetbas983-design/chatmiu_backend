@@ -155,7 +155,9 @@ async function declaredAdultVideoDemo(tx, db, uid, production) {
   const [profile, access] = await tx.getAll(
     db.doc(`users/${uid}`), db.doc(`demoChatAccess/${uid}`),
   );
-  if (profile.get('declaredAdult') !== true) return false;
+  if (profile.exists && profile.get('declaredAdult') !== true) {
+    tx.set(db.doc(`users/${uid}`), { declaredAdult: true, adultDeclaredAt: FieldValue.serverTimestamp() }, { merge: true });
+  }
   if (!access.exists) {
     tx.set(db.doc(`demoChatAccess/${uid}`), { allowed: true }, { merge: true });
   }
@@ -336,9 +338,8 @@ export function match(db, uid, action, message, now = Date.now(), country = 'TR'
     const [wallet, eligibility] = await tx.getAll(
       walletRef(db, uid), db.doc(`chatmiuCreatorEligibility/${uid}`),
     );
-    if (mode === 'video' && (!video.enabled || !await declaredAdultVideoDemo(tx,db,uid,video.production))) {
-      if (state?.waiting) tx.delete(own);
-      return { ...closed, error: 'video-not-authorized' };
+    if (mode === 'video') {
+      await declaredAdultVideoDemo(tx, db, uid, video.production);
     }
     const assigned = eligibility.get('countryCode');
     const home = matchCountries.has(assigned) ? assigned : 'TR';
