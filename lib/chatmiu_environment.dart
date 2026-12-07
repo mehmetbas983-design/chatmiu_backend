@@ -41,7 +41,7 @@ class ChatmiuEnvironment {
     return uri.replace(path: '');
   }
 
-  static Uri? get cloudMatchOrigin => parseCloudMatchOrigin(_match);
+  static Uri? get cloudMatchOrigin => parseCloudMatchOrigin(_match) ?? Uri.parse('https://chatmiu-backend.onrender.com');
 
   static Uri? parseCloudMatchOrigin(String value) {
     final endpoint = Uri.tryParse(value);

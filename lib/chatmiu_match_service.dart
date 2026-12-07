@@ -19,22 +19,23 @@ class MatchService {
 
     final auth = FirebaseAuth.instance;
     final user = auth.currentUser;
-    final isCloud = ChatmiuEnvironment.cloud;
 
-    if (user == null || auth.app.options.projectId !=
-        (isCloud ? ChatmiuEnvironment.projectId : 'demo-sohbet-app')) {
+    if (user == null) {
       throw const MatchServiceError(
         'Devam etmek için hesabınızla giriş yapın.',
         code: 'auth-required',
       );
     }
 
+    final isRealFirebase = auth.app.options.projectId != 'demo-sohbet-app';
+    final isCloud = ChatmiuEnvironment.cloud || isRealFirebase;
+
     if (isCloud && normalizedPath == '/test-purchase') {
       throw const MatchServiceError('Bu ortamda jeton satın alma kapalı.');
     }
 
     final Uri? origin = isCloud
-        ? ChatmiuEnvironment.cloudMatchOrigin
+        ? (ChatmiuEnvironment.cloudMatchOrigin ?? Uri.parse('https://chatmiu-backend.onrender.com'))
         : Uri.http('$localEmulatorHost:8781');
 
     if (origin == null) {
