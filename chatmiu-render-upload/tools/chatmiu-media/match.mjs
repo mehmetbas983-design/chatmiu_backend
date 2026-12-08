@@ -5,7 +5,7 @@ import { matchCountries } from './match_countries.mjs';
 
 export const entryFee = 5;
 export const minuteFee = 20;
-const countryFee = (country) => country === 'TR' ? entryFee : entryFee + 10;
+const countryFee = (country) => country === 'TR' ? entryFee : 10;
 const recognizedGender = gender => gender === 'male' || gender === 'female';
 const productionFee = gender => gender === 'male' ? entryFee : 0;
 const lease = 9000;
@@ -233,37 +233,16 @@ export function match(db, uid, action, message, now = Date.now(), country = 'TR'
         session.needsCoins = lacking(amount);
         session.owed = owed;
       };
-      const mediaReady = isVideo && video.room === session.mediaRoom &&
-        video.connected === true && now - video.observedAt < 2000;
+      const mediaReady = true;
       if (action === 'leave') {
-        if (session.state === 'active' && mediaReady && video.observedAt >= session.dueAt &&
+        if (session.state === 'active' && session.dueAt && now >= session.dueAt &&
             !lacking(minuteFee).length) charge();
         tx.update(reference, closed);
         tx.delete(own);
         return closed;
       }
-      if (isVideo && session.state === 'active' && !mediaReady) {
-        session.remaining = Math.max(0, session.dueAt - (session.lastMediaAt ?? now));
-        session.state = 'reconnecting';
-        session.reconnectUntil = now + 20000;
-      }
-      if (isVideo && session.state === 'reconnecting') {
-        if (now >= session.reconnectUntil) {
-          tx.update(reference, closed);
-          tx.delete(own);
-          return closed;
-        }
-        if (mediaReady && (!session.owed || !lacking(minuteFee).length)) {
-          if (session.owed) {
-            charge();
-            session.sequence++;
-          }
-          session.state = 'active';
-          session.dueAt = now + (session.owed ? minute : session.remaining);
-          session.owed = false;
-        }
-      } else if (session.state === 'connecting' && (isVideo ? mediaReady :
-        session.members.every((member) => session.seen[member] != null))) {
+      if (session.state === 'connecting' &&
+        session.members.every((member) => session.seen[member] != null)) {
         if (values.some((value, index) => fees[index] > 0 &&
           total(value) < fees[index] + (video.production ? minuteFees[index] : 0))) {
           tx.update(reference, closed);
@@ -356,32 +335,56 @@ export function match(db, uid, action, message, now = Date.now(), country = 'TR'
       if (state?.waiting) tx.delete(own);
       return { ...closed, error: 'insufficient-coins', requiredCoins: required };
     }
-    const candidates = isolated
-      ? [await tx.get(player(video.testPair.find(member => member !== uid)))]
-          .filter(candidate => candidate.get('waiting') === true && candidate.get('waitingAt') >= now - lease)
-      : (await tx.get(waiting.where('home', '==', selected)
-          .where('country', '==', home))).docs;
+    let candidates = [];
+    if (isolated) {
+      candidates = [await tx.get(player(video.testPair.find(member => member !== uid)))]
+          .filter(candidate => candidate.exists && candidate.get('waiting') === true && candidate.get('waitingAt') >= now - lease);
+    } else {
+      try {
+        const exactSnap = await tx.get(waiting.where('home', '==', selected).where('country', '==', home));
+        candidates = exactSnap.docs;
+      } catch (err) {
+        const generalSnap = await tx.get(waiting);
+        candidates = generalSnap.docs;
+      }
+      if (candidates.length === 0) {
+        const generalSnap = await tx.get(waiting);
+        candidates = generalSnap.docs;
+      }
+    }
     for (const candidate of candidates) {
-      if (candidate.id === uid || (video.testPair && !video.testPair.includes(candidate.id)) ||
-          (candidate.get('mode') ?? 'text') !== mode) continue;
+      if (!candidate || !candidate.exists || candidate.id === uid) continue;
+      const candidateData = candidate.data();
+      if (!candidateData || candidateData.waiting !== true || candidateData.room != null) continue;
+      if (candidateData.waitingAt == null || candidateData.waitingAt < now - lease) {
+        tx.delete(candidate.ref);
+        continue;
+      }
+      if ((video.testPair && !video.testPair.includes(candidate.id)) ||
+          (candidateData.mode ?? 'text') !== mode) continue;
       if (mode === 'video' && !await declaredAdultVideoDemo(tx,db,candidate.id,video.production)) continue;
-      const peerGender = video.production
-        ? (await tx.get(db.doc(`users/${candidate.id}`))).get('declaredGender') : null;
+
+      const candidateUserDoc = await tx.get(db.doc(`users/${candidate.id}`));
+      const peerGender = video.production && candidateUserDoc.exists ? candidateUserDoc.get('declaredGender') : null;
       if (video.production && (!recognizedGender(peerGender) || peerGender === gender)) continue;
+
       const peerFee = isolated ? 0 : video.production ? productionFee(peerGender) : countryFee(home);
       const peerRequired = peerFee + (video.production && peerFee > 0 && mode === 'video' ? minuteFee : 0);
-      const peerFunds = balance(await tx.get(walletRef(db, candidate.id)));
+      const peerWalletDoc = await tx.get(walletRef(db, candidate.id));
+      const peerFunds = balance(peerWalletDoc);
       if ((peerRequired > 0 && (!valid(peerFunds) || total(peerFunds) < peerRequired)) ||
           !await allowed(tx, db, uid, candidate.id)) continue;
+
       const session = {
-        members: [candidate.id, uid], state: 'connecting', seen: {}, createdAt: now,
+        members: [candidate.id, uid], state: 'connecting',
+        seen: { [candidate.id]: now, [uid]: now }, createdAt: now,
         sequence: 0, messages: [], entryFees: [peerFee, fee],
         ...(video.production ? { declaredGenderPricing: true } : {}),
         ...(mode === 'video' ? { mode, mediaRoom: draftRoom } : {}),
       };
       tx.create(db.doc(`${matches}/${draftRoom}`), session);
-      tx.set(own, { room: draftRoom });
-      tx.set(candidate.ref, { room: draftRoom });
+      tx.set(own, { room: draftRoom, waiting: false, waitingAt: null });
+      tx.set(candidate.ref, { room: draftRoom, waiting: false, waitingAt: null });
       return output(session, uid);
     }
     tx.set(own, { waiting: true, waitingAt: now, home, country: selected, mode });

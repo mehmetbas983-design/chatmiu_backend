@@ -3,7 +3,7 @@ import {FieldValue} from 'firebase-admin/firestore';
 import {entryFee, minuteFee} from './match.mjs';
 
 export function videoService(db, key, secret, {
-  cloud = false, sweepRooms = true, testPair, address = 'http://127.0.0.1:7894', signal = 'ws://127.0.0.1:7894',
+  cloud = false, sweepRooms = true, testPair, address = 'https://chatmiu-backend.onrender.com', signal = 'wss://chatmiu-backend.onrender.com',
   roomService,
 } = {}) {
   const activeKey = key || 'chatmiu-livekit-key';

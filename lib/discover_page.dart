@@ -248,7 +248,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                                 );
                                 finalImageUrl = await uploadTask.ref.getDownloadURL();
                               } catch (storageErr) {
-                                debugPrint('Storage Upload Warning: $storageErr');
+                                throw Exception('Fotoğraf yüklenemedi: $storageErr');
                               }
                             }
 

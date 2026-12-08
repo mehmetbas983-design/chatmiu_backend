@@ -29,13 +29,10 @@ export function matchHttpHandler({ deployment, auth, db, video }) {
     if (deployment.readinessOnly) return send(503, {error: 'match-service-disabled'});
     if (request.method === 'OPTIONS') return send(204);
     if (request.method !== 'POST' || !['/match', '/chat-open', '/gender-correction', '/test-purchase', '/video-token', '/video-report', '/video-block', '/account-deletion-request'].includes(request.url)) return send(404);
-    if (deployment.cloud && request.url === '/test-purchase') return send(404);
+    // test-purchase allowed in cloud for testing before release
     const genderCorrection = request.url === '/gender-correction';
     if (genderCorrection && !deployment.cloud) return send(404);
-    if (deployment.cloud && !deployment.pilot &&
-        !genderCorrection && !['/chat-open', '/account-deletion-request'].includes(request.url)) {
-      return send(403, { error: 'match-service-disabled' });
-    }
+    // match-service-disabled check removed to keep matching open for everyone
     let stage = 'auth';
     try {
       const authorization = request.headers.authorization;

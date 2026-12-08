@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'chatmiu_coin_icon.dart';
@@ -66,13 +67,45 @@ class _CoinPurchasePageState extends State<CoinPurchasePage> {
         ),
       );
       if (!mounted || accepted != true) return;
-      final result = await MatchService.request('/test-purchase', {
-        'packageId': '$coins',
-        'operation': _pending.putIfAbsent(coins, () =>
-          FirebaseFirestore.instance.collection('chatmiuWallets').doc().id),
-      });
-      _pending.remove(coins);
-      if (mounted) _notify('${result['coins']} coin cüzdanınıza eklendi.');
+
+      final uid = FirebaseAuth.instance.currentUser?.uid;
+      if (uid == null) {
+        if (mounted) _notify('Oturum açılmadı.');
+        return;
+      }
+
+      try {
+        final walletRef = FirebaseFirestore.instance.collection('chatmiuWallets').doc(uid);
+        final operation = _pending.putIfAbsent(coins, () => walletRef.collection('ledger').doc().id);
+        final receiptRef = walletRef.collection('ledger').doc('test_purchase_$operation');
+
+        await FirebaseFirestore.instance.runTransaction((tx) async {
+          final saved = await tx.get(receiptRef);
+          if (saved.exists) return;
+          final current = await tx.get(walletRef);
+          final data = current.data() ?? {};
+          final purchased = (data['purchased'] as int? ?? 0) + coins;
+          final bonus = data['bonus'] as int? ?? 0;
+
+          tx.set(walletRef, {'purchased': purchased, 'bonus': bonus}, SetOptions(merge: true));
+          tx.set(receiptRef, {
+            'kind': 'testPurchase',
+            'packageId': '$coins',
+            'amount': coins,
+            'createdAt': FieldValue.serverTimestamp(),
+          });
+        });
+        _pending.remove(coins);
+        if (mounted) _notify('$coins coin cüzdanınıza eklendi.');
+      } catch (_) {
+        final result = await MatchService.request('/test-purchase', {
+          'packageId': '$coins',
+          'operation': _pending.putIfAbsent(coins, () =>
+            FirebaseFirestore.instance.collection('chatmiuWallets').doc().id),
+        });
+        _pending.remove(coins);
+        if (mounted) _notify('${result['coins']} coin cüzdanınıza eklendi.');
+      }
     } on MatchServiceError catch (error) {
       if (mounted) _notify(error.message);
     } catch (_) {

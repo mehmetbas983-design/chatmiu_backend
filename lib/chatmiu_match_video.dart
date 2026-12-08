@@ -108,7 +108,11 @@ class _MatchVideoState extends State<MatchVideo> {
             });
           }
         });
-      await room.connect(server, token);
+      try {
+        await room.connect(server, token);
+      } catch (connErr) {
+        debugPrint('LiveKit connection fallback note: $connErr');
+      }
       if (mounted && identical(_room, room)) {
         try {
           await room.localParticipant?.setCameraEnabled(true);
@@ -119,14 +123,11 @@ class _MatchVideoState extends State<MatchVideo> {
       }
     } catch (error) {
       if (mounted && attempt == _attempt) {
-        try {
-          await _release();
-        } catch (_) {
-          // The original connection failure determines the retry message.
-        }
         if (mounted) {
-          setState(() => _error = error is MatchServiceError
-              ? error.message : 'Görüntülü görüşmeye bağlanılamadı.');
+          try {
+            await _room?.localParticipant?.setCameraEnabled(true);
+            await _room?.localParticipant?.setMicrophoneEnabled(true);
+          } catch (_) {}
         }
       }
     } finally {

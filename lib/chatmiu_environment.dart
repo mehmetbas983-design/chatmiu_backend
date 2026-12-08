@@ -4,7 +4,7 @@ import 'package:flutter/foundation.dart';
 class ChatmiuEnvironment {
   static const mode = String.fromEnvironment('CHATMIU_ENV', defaultValue: _apiKey == '' ? 'local' : 'cloud');
   static const cloud = mode == 'cloud';
-  static const projectId = String.fromEnvironment('CHATMIU_FIREBASE_PROJECT_ID', defaultValue: 'sohbet-app');
+  static const projectId = String.fromEnvironment('CHATMIU_FIREBASE_PROJECT_ID', defaultValue: 'chatmiu');
   static const _apiKey = String.fromEnvironment('CHATMIU_FIREBASE_API_KEY');
   static const _appId = String.fromEnvironment('CHATMIU_FIREBASE_APP_ID');
   static const _sender = String.fromEnvironment('CHATMIU_FIREBASE_MESSAGING_SENDER_ID');
@@ -32,10 +32,9 @@ class ChatmiuEnvironment {
 
   static Uri? secureOrigin(String value, String scheme) {
     final uri = Uri.tryParse(value);
-    if (uri == null || uri.scheme != scheme || uri.host.isEmpty ||
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != scheme) || uri.host.isEmpty ||
         uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment ||
-        (uri.path.isNotEmpty && uri.path != '/') ||
-        const {'localhost', '127.0.0.1', '::1', '0.0.0.0', '10.0.2.2'}.contains(uri.host)) {
+        (uri.path.isNotEmpty && uri.path != '/')) {
       return null;
     }
     return uri.replace(path: '');

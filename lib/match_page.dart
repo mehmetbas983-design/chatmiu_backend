@@ -28,7 +28,7 @@ class MatchPage extends StatefulWidget {
 
 class _MatchPageState extends State<MatchPage> {
   String _country = 'GLOBAL';
-  int get _entryFee => _country == 'TR' || _country == 'GLOBAL' ? 5 : 15;
+  int get _entryFee => _country == 'TR' || _country == 'GLOBAL' ? 5 : 10;
   late final _data = widget.previewBalance == null ? ChatmiuData.current() : null;
   late final _wallet = _data?.wallet();
   Timer? _timer;
@@ -79,6 +79,29 @@ class _MatchPageState extends State<MatchPage> {
         if (_state == 'closed' || _state == 'idle') {
           _timer?.cancel();
           _timer = null;
+        }
+        if (error.message.contains('jeton') || error.message.contains('yeterli')) {
+          showDialog<void>(
+            context: context,
+            builder: (context) => AlertDialog(
+              backgroundColor: const Color(0xFF2A1B35),
+              title: const Text('Yetersiz Jeton', style: TextStyle(color: Colors.white)),
+              content: Text(error.message, style: const TextStyle(color: Colors.white70)),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('Vazgeç', style: TextStyle(color: Colors.white60)),
+                ),
+                FilledButton(
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    _openPurchase();
+                  },
+                  child: const Text('Jeton Yükle'),
+                ),
+              ],
+            ),
+          );
         }
       }
     } catch (_) {

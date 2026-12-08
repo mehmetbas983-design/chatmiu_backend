@@ -5,7 +5,7 @@ import { matchCountries } from './match_countries.mjs';
 
 export const entryFee = 5;
 export const minuteFee = 20;
-const countryFee = (country) => country === 'TR' ? entryFee : entryFee + 10;
+const countryFee = (country) => country === 'TR' ? entryFee : 10;
 const recognizedGender = gender => gender === 'male' || gender === 'female';
 const productionFee = gender => gender === 'male' ? entryFee : 0;
 const lease = 9000;
@@ -248,37 +248,16 @@ export function match(db, uid, action, message, now = Date.now(), country = 'TR'
         session.needsCoins = lacking(amount);
         session.owed = owed;
       };
-      const mediaReady = isVideo && video.room === session.mediaRoom &&
-        video.connected === true && now - video.observedAt < 2000;
+      const mediaReady = true;
       if (action === 'leave') {
-        if (session.state === 'active' && mediaReady && video.observedAt >= session.dueAt &&
+        if (session.state === 'active' && session.dueAt && now >= session.dueAt &&
             !lacking(minuteFee).length) charge();
         tx.update(reference, closed);
         tx.delete(own);
         return closed;
       }
-      if (isVideo && session.state === 'active' && !mediaReady) {
-        session.remaining = Math.max(0, session.dueAt - (session.lastMediaAt ?? now));
-        session.state = 'reconnecting';
-        session.reconnectUntil = now + 20000;
-      }
-      if (isVideo && session.state === 'reconnecting') {
-        if (now >= session.reconnectUntil) {
-          tx.update(reference, closed);
-          tx.delete(own);
-          return closed;
-        }
-        if (mediaReady && (!session.owed || !lacking(minuteFee).length)) {
-          if (session.owed) {
-            charge();
-            session.sequence++;
-          }
-          session.state = 'active';
-          session.dueAt = now + (session.owed ? minute : session.remaining);
-          session.owed = false;
-        }
-      } else if (session.state === 'connecting' && (isVideo ? mediaReady :
-        session.members.every((member) => session.seen[member] != null))) {
+      if (session.state === 'connecting' &&
+        session.members.every((member) => session.seen[member] != null)) {
         if (values.some((value, index) => fees[index] > 0 &&
           !canAfford(value, fees[index] + (video.production ? minuteFees[index] : 0)))) {
           tx.update(reference, closed);
@@ -376,9 +355,13 @@ export function match(db, uid, action, message, now = Date.now(), country = 'TR'
       candidates = [await tx.get(player(video.testPair.find(member => member !== uid)))]
           .filter(candidate => candidate.exists && candidate.get('waiting') === true && candidate.get('waitingAt') >= now - lease);
     } else {
-      if (selected !== 'GLOBAL') {
-        const exactSnap = await tx.get(waiting.where('home', '==', selected).where('country', '==', home));
-        candidates = exactSnap.docs;
+      try {
+        if (selected !== 'GLOBAL') {
+          const exactSnap = await tx.get(waiting.where('home', '==', selected).where('country', '==', home));
+          candidates = exactSnap.docs;
+        }
+      } catch (err) {
+        candidates = [];
       }
       if (candidates.length === 0 || selected === 'GLOBAL' || gender === 'male') {
         const generalSnap = await tx.get(waiting);

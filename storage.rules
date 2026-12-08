@@ -12,5 +12,10 @@ service firebase.storage {
         && request.resource.size <= 1048576
         && request.resource.contentType in ['image/jpeg', 'image/png'];
     }
+
+    match /chatmiuPosts/{allPaths=**} {
+      allow read: if true;
+      allow create, update, delete: if request.auth != null;
+    }
   }
 }

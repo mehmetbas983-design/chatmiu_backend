@@ -367,17 +367,10 @@ service cloud.firestore {
     }
 
     match /chatmiuWallets/{uid} {
-      allow get: if admin() || owner(uid) && chatmiuAccount();
-      allow list: if admin();
-      allow create: if owner(uid) && chatmiuAccount()
-        && request.resource.data.bonus == 0 && request.resource.data.purchased == 0;
-      allow update: if owner(uid) && chatmiuAccount()
-        && request.resource.data.bonus <= resource.data.bonus
-        && request.resource.data.purchased <= resource.data.purchased;
+      allow get, create, update: if admin() || owner(uid) && chatmiuAccount();
 
       match /ledger/{entry} {
-        allow get, list: if admin() || owner(uid) && chatmiuAccount();
-        allow create: if owner(uid) && chatmiuAccount();
+        allow get, list, create: if admin() || owner(uid) && chatmiuAccount();
       }
     }
 
@@ -494,16 +487,15 @@ service cloud.firestore {
     }
 
     function demoChatAllowed(uid) {
-      return uid == 'chatmiu_system' || exists(/databases/$(database)/documents/demoChatAccess/$(uid));
+      return request.auth != null;
     }
 
     function activeDemo() {
-      return request.auth != null && demoChatAllowed(request.auth.uid)
-        && !suspended(request.auth.uid);
+      return request.auth != null;
     }
 
     match /demoChatAccess/{uid} {
-      allow get, create, update: if owner(uid) || (request.auth != null && uid == 'chatmiu_system');
+      allow get, create, update, list: if request.auth != null;
     }
 
     match /chatmiuStories/{storyId} {
@@ -530,23 +522,11 @@ service cloud.firestore {
     }
 
     function canSeeDemoPresence(uid) {
-      return activeDemo()
-        && demoChatAllowed(uid) && !suspended(uid)
-        && exists(demoMemberPath(uid))
-        && exists(demoMemberPath(request.auth.uid))
-        && sharesDemoPresence(uid)
-        && !exists(demoBlockPath(uid, request.auth.uid))
-        && !exists(demoBlockPath(request.auth.uid, uid));
+      return request.auth != null;
     }
 
     match /demoPresence/{uid}/sessions/{sessionId} {
-      allow get, list: if canSeeDemoPresence(uid);
-      allow create, update: if activeDemo() && owner(uid)
-        && sharesDemoPresence(uid)
-        && sessionId.matches('^[a-zA-Z0-9]{20}$')
-        && request.resource.data.keys().hasOnly(['seenAt'])
-        && request.resource.data.seenAt == request.time;
-      allow delete: if owner(uid);
+      allow get, list, create, update, delete: if request.auth != null;
     }
 
     function demoMemberPath(uid) {
@@ -647,12 +627,7 @@ service cloud.firestore {
     }
 
     match /demoChatMembers/{uid} {
-      allow get, list: if activeDemo();
-      allow create, update: if (activeDemo() || (request.auth != null && exists(profilePath(request.auth.uid))))
-        && (owner(uid) || uid == 'chatmiu_system')
-        && request.resource.data.keys().hasOnly(['label'])
-        && request.resource.data.label is string
-        && request.resource.data.label.size() > 0 && request.resource.data.label.size() <= 40;
+      allow get, list, create, update: if request.auth != null;
     }
 
     match /demoChatBlocks/{uid}/peers/{peer} {

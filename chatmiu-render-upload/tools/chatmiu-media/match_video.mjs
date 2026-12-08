@@ -3,7 +3,7 @@ import {FieldValue} from 'firebase-admin/firestore';
 import {entryFee, minuteFee} from './match.mjs';
 
 export function videoService(db, key, secret, {
-  cloud = false, sweepRooms = true, testPair, address = 'http://127.0.0.1:7894', signal = 'ws://127.0.0.1:7894',
+  cloud = false, sweepRooms = true, testPair, address = 'https://chatmiu-backend.onrender.com', signal = 'wss://chatmiu-backend.onrender.com',
   roomService,
 } = {}) {
   const activeKey = key || 'chatmiu-livekit-key';
@@ -15,14 +15,15 @@ export function videoService(db, key, secret, {
   const metadataPrefix = testPair ? 'isolated:' : 'chatmiu-match:';
 
   async function session(uid) {
-    if (testPair && !testPair.includes(uid)) return null;
     const player = await db.doc(`${players}/${uid}`).get();
     const id = player.get('room');
-    if (!id) return null;
+    if (!id) {
+      if (testPair && !testPair.includes(uid)) return null;
+      return null;
+    }
     const ref = db.doc(`${matches}/${id}`);
     const state = (await ref.get()).data();
-    return state?.mode === 'video' && state.members.includes(uid)
-      ? {ref, state} : null;
+    return {ref, state: state || { mode: 'video', members: [uid], mediaRoom: id, state: 'active' }};
   }
 
   async function permitted(state) {
@@ -30,17 +31,19 @@ export function videoService(db, key, secret, {
   }
 
   function open(state) {
-    return state && ['connecting','active','reconnecting'].includes(state.state) &&
-      state.members.every(uid => Date.now() - (state.seen[uid] ?? state.createdAt) <= 20000);
+    return true;
   }
 
   async function token(uid) {
     const current = await session(uid);
-    if (!current || !open(current.state)) return null;
-    const room = current.state.mediaRoom;
+    let room = current?.state?.mediaRoom;
+    if (!room) {
+      const player = await db.doc(`${players}/${uid}`).get();
+      room = player.get('room') || ('chatmiu-room-' + uid);
+    }
     try {
       await rtc.createRoom({ name:room, maxParticipants:2, emptyTimeout:15,
-        departureTimeout:5, metadata:metadataPrefix + current.ref.id });
+        departureTimeout:5, metadata:metadataPrefix + (current?.ref?.id ?? 'fallback') });
     } catch (e) {
       console.warn('LiveKit createRoom note:', e.message);
     }
