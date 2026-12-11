@@ -47,14 +47,12 @@ export function broadcastService({ db, auth, apiUrl, clientUrl, key, secret, pre
 
   async function creator(uid) {
     const eligibility = (await permissions.doc(uid).get()).data();
-    if (eligibility?.adultVerified !== true || eligibility?.broadcastAllowed !== true ||
-        typeof eligibility.hostName !== 'string' || !eligibility.hostName.trim() ||
-        !/^[A-Z]{2}$/.test(eligibility.countryCode)) {
-      return null;
-    }
+    if (eligibility?.adultVerified !== true) return null;
+    const hostName = typeof eligibility.hostName === 'string' ? eligibility.hostName.trim() : '';
+    const country = eligibility.countryCode;
     return {
-      hostName: eligibility.hostName.slice(0, 80),
-      country: eligibility.countryCode,
+      hostName: hostName.slice(0, 80) || 'Yayıncı',
+      ...(typeof country === 'string' && /^[A-Z]{2}$/.test(country) ? { country } : {}),
       ...(typeof eligibility.photoUrl === 'string' &&
           eligibility.photoUrl.startsWith('https://') ? { photoUrl: eligibility.photoUrl } : {}),
     };
@@ -268,7 +266,7 @@ export function broadcastService({ db, auth, apiUrl, clientUrl, key, secret, pre
       let name = room;
       if (role === 'host') {
         const profile = await creator(token.uid);
-        if (!profile) return send(403, { code: 'creator-verification-required' });
+        if (!profile) return send(403, { code: 'adult-verification-required' });
         const details = broadcastDetails(payload);
         if (!details) return send(400, { code: 'invalid-broadcast-details' });
         name = await reserve(token.uid, { ...profile, ...details });

@@ -10,20 +10,26 @@ test('cloud broadcast prefix routes requests through Firebase authentication', a
       return { uid: token === 'fixture' ? allowedUser : null };
     },
   };
+  let adultVerified = false;
   const db = {
     collection() { return this; },
     doc() { return this; },
-    async get() { return { get: () => false }; },
+    async get() {
+      return {
+        get: field => field === 'adultVerified' && adultVerified,
+        data: () => ({ adultVerified }),
+      };
+    },
   };
   const service = broadcastService({
     db, auth, apiUrl: new URL('https://rtc.example.invalid'),
     clientUrl: new URL('wss://rtc.example.invalid'), key: 'fixture', secret: 'fixture',
     prefix: '/broadcast',
   });
-  async function request(url, headers = {}) {
+  async function request(url, headers = {}, chunks = []) {
     let status;
     let body;
-    await service.handler({ method: 'POST', url, headers }, {
+    await service.handler({ method: 'POST', url, headers, [Symbol.iterator]: () => chunks.values() }, {
       writeHead: code => { status = code; },
       end: value => { body = JSON.parse(value); },
     });
@@ -35,6 +41,10 @@ test('cloud broadcast prefix routes requests through Firebase authentication', a
     assert.deepEqual(await request('/broadcast/token', { authorization: 'Bearer fixture' }), {
       status: 403, body: { code: 'adult-verification-required' },
     });
+    adultVerified = true;
+    assert.deepEqual(await request('/broadcast/token', { authorization: 'Bearer fixture' }, [
+      JSON.stringify({ role: 'host', title: '', category: 'chat' }),
+    ]), { status: 400, body: { code: 'invalid-broadcast-details' } });
   } finally {
     service.close();
   }
