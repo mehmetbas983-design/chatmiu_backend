@@ -38,6 +38,8 @@ test('cloud broadcast prefix routes requests through Firebase authentication', a
   try {
     assert.equal((await request('/broadcast/unknown')).status, 404);
     assert.equal((await request('/broadcast/token')).status, 401);
+    assert.equal((await request('/broadcast/age/start')).status, 401);
+    assert.equal((await request('/broadcast/age/status')).status, 401);
     assert.deepEqual(await request('/broadcast/token', { authorization: 'Bearer fixture' }), {
       status: 403, body: { code: 'adult-verification-required' },
     });

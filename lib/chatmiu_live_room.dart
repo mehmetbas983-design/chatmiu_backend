@@ -6,6 +6,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:http/http.dart' as http;
 import 'package:livekit_client/livekit_client.dart' as rtc;
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'chatmiu_data.dart';
 import 'chatmiu_environment.dart';
@@ -53,6 +54,10 @@ class _ChatmiuLiveRoomState extends State<ChatmiuLiveRoom> {
   bool _reconnecting = false;
   bool _ended = false;
   int _attempt = 0;
+  bool _ageRequired = false;
+  bool _agePending = false;
+  bool _ageBusy = false;
+  late final AppLifecycleListener _ageLifecycle;
 
   bool get _host => widget.broadcast == null;
   bool get _configured => true;
@@ -81,6 +86,9 @@ class _ChatmiuLiveRoomState extends State<ChatmiuLiveRoom> {
   void initState() {
     super.initState();
     _roomId = widget.broadcast?.id;
+    _ageLifecycle = AppLifecycleListener(onResume: () {
+      if (_agePending) unawaited(_verifyAge(checkOnly: true));
+    });
     if (!_host && _configured) {
       _listing = widget.broadcast!.reference.snapshots(includeMetadataChanges: true)
           .listen((snapshot) {
@@ -116,10 +124,16 @@ class _ChatmiuLiveRoomState extends State<ChatmiuLiveRoom> {
         ? jsonDecode(response.body) : null;
     final fields = decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
     if (fields['code'] == 'adult-verification-required') {
-      throw const _MediaError('Canlı yayın için yaş doğrulaması gerekiyor.');
+      throw const _MediaError('Canlı yayın için yaş doğrulaması gerekiyor.', ageRequired: true);
+    }
+    if (fields['code'] == 'age-verification-unavailable') {
+      throw const _MediaError('Yaş doğrulama hizmeti henüz etkin değil.');
+    }
+    if (fields['code'] == 'age-verification-busy') {
+      throw const _MediaError('Doğrulama hazırlanıyor. Biraz sonra tekrar dene.');
     }
     if (fields['code'] == 'creator-verification-required') {
-      throw const _MediaError('Bu hesapta yayıncı izni etkin değil.');
+      throw const _MediaError('Yayıncı adı veya ülke bilgisi eksik ya da geçersiz.');
     }
     if (fields['code'] == 'invalid-broadcast-details') {
       throw const _MediaError('Geçerli bir yayın başlığı ve kategori girin.');
@@ -132,6 +146,58 @@ class _ChatmiuLiveRoomState extends State<ChatmiuLiveRoom> {
     }
     return fields;
   }
+
+  Future<void> _verifyAge({required bool checkOnly}) async {
+    if (_ageBusy || _ended) return;
+    setState(() => _ageBusy = true);
+    try {
+      final result = await _call(checkOnly ? '/age/status' : '/age/start', {});
+      if (!mounted || _ended) return;
+      final status = result['status'];
+      if (status == 'verified') {
+        setState(() {
+          _ageRequired = false;
+          _agePending = false;
+          _error = _host ? 'Yaşın doğrulandı. Yayını başlatabilirsin.' : null;
+        });
+        if (!_host) unawaited(_connect());
+      } else if (status == 'pending') {
+        setState(() {
+          _agePending = true;
+          _error = 'Yoti adımını tamamladıktan sonra bu ekrana dön.';
+        });
+        if (!checkOnly) {
+          final value = result['url'];
+          final url = value is String ? Uri.tryParse(value) : null;
+          if (url == null || url.origin != 'https://age.yoti.com' ||
+              url.userInfo.isNotEmpty ||
+              !await launchUrl(url, mode: LaunchMode.externalApplication)) {
+            throw const _MediaError('Yoti doğrulama sayfası açılamadı.');
+          }
+        }
+      } else {
+        setState(() {
+          _agePending = false;
+          _error = status == 'expired'
+              ? 'Doğrulama oturumu sona erdi. Tekrar başlatabilirsin.'
+              : 'Yaş doğrulaması tamamlanamadı.';
+        });
+      }
+    } on _MediaError catch (error) {
+      if (mounted && !_ended) setState(() => _error = error.message);
+    } catch (_) {
+      if (mounted && !_ended) setState(() => _error = 'Yaş doğrulama servisine bağlanılamadı.');
+    } finally {
+      if (mounted) setState(() => _ageBusy = false);
+    }
+  }
+
+  Widget _ageAction() => FilledButton(
+    onPressed: _ageBusy ? null : () => _verifyAge(checkOnly: _agePending),
+    child: Text(_ageBusy
+        ? 'Doğrulama kontrol ediliyor…'
+        : _agePending ? 'Doğrulamayı Kontrol Et' : 'Yaşımı Doğrula'),
+  );
 
   Future<void> _connect() async {
     if (_busy || _ended || !_configured) return;
@@ -206,7 +272,12 @@ class _ChatmiuLiveRoomState extends State<ChatmiuLiveRoom> {
       });
       adopted = true;
     } on _MediaError catch (error) {
-      if (mounted && attempt == _attempt) setState(() => _error = error.message);
+      if (mounted && attempt == _attempt) {
+        setState(() {
+          _error = error.message;
+          _ageRequired = error.ageRequired;
+        });
+      }
     } catch (_) {
       if (mounted && attempt == _attempt) {
         setState(() => _error = _host
@@ -382,6 +453,7 @@ class _ChatmiuLiveRoomState extends State<ChatmiuLiveRoom> {
   @override
   void dispose() {
     _attempt++;
+    _ageLifecycle.dispose();
     _title.dispose();
     _commentController.dispose();
     unawaited(_listing?.cancel());
@@ -472,7 +544,7 @@ class _ChatmiuLiveRoomState extends State<ChatmiuLiveRoom> {
           backgroundColor: Colors.black,
           body: _ended
               ? const Center(child: Text('Yayın sona erdi.', style: TextStyle(color: Colors.white, fontSize: 18)))
-              : (_host && _roomId == null && !_busy)
+              : (_host && _roomId == null)
                   ? SafeArea(child: _setup())
                   : Stack(
                       fit: StackFit.expand,
@@ -775,10 +847,15 @@ class _ChatmiuLiveRoomState extends State<ChatmiuLiveRoom> {
       const SizedBox(height: 20),
       Text(_error ?? 'Kamera ve mikrofon izni yalnızca yayın başlatılırken istenir.', style: const TextStyle(color: ChatmiuTheme.muted, fontSize: 12), textAlign: TextAlign.center),
       const SizedBox(height: 16),
-      FilledButton(
-        onPressed: _title.text.trim().isNotEmpty ? _connect : null,
+      if (_ageRequired)
+        _ageAction()
+      else FilledButton(
+        onPressed: !_busy && _title.text.trim().isNotEmpty ? _connect : null,
         style: FilledButton.styleFrom(backgroundColor: const Color(0xFF942074), padding: const EdgeInsets.symmetric(vertical: 14)),
-        child: const Text('Yayını Başlat 🚀', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+        child: Text(
+          _busy ? 'Yayın bağlantısı kuruluyor…' : 'Yayını Başlat',
+          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+        ),
       ),
     ],
   );
@@ -791,7 +868,9 @@ class _ChatmiuLiveRoomState extends State<ChatmiuLiveRoom> {
         children: [
           Text(_error ?? 'Başlattığınızda kamera ve mikrofon izni istenir.', textAlign: TextAlign.center, style: const TextStyle(color: Colors.white)),
           const SizedBox(height: 12),
-          FilledButton(
+          if (_ageRequired)
+            _ageAction()
+          else FilledButton(
             onPressed: _connect,
             style: FilledButton.styleFrom(backgroundColor: const Color(0xFF942074)),
             child: Text(_error == null ? 'Yayını Başlat' : 'Tekrar Bağlan'),
@@ -804,8 +883,9 @@ class _ChatmiuLiveRoomState extends State<ChatmiuLiveRoom> {
 }
 
 class _MediaError implements Exception {
-  const _MediaError(this.message);
+  const _MediaError(this.message, {this.ageRequired = false});
   final String message;
+  final bool ageRequired;
 }
 
 class _AnimatedFloatingEmoji extends StatelessWidget {

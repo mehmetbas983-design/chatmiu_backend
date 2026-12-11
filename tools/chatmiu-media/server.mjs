@@ -191,7 +191,103 @@ export function broadcastService({ db, auth, apiUrl, clientUrl, key, secret, pre
     });
   }
 
-  const routes = new Set(['/token', '/end', '/report', '/moderate']);
+  const yotiKey = process.env.CHATMIU_YOTI_API_KEY?.trim();
+  const yotiSdk = process.env.CHATMIU_YOTI_SDK_ID?.trim();
+  const yotiEnabled = prefix === '/broadcast' && Boolean(yotiKey && yotiSdk);
+  const yotiOrigin = 'https://age.yoti.com';
+  const yotiThreshold = 21;
+  const yotiSessionPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+  async function yotiRequest(path, payload) {
+    const response = await fetch(yotiOrigin + '/api/v1/sessions' + path, {
+      method: payload ? 'POST' : 'GET',
+      headers: {
+        Authorization: 'Bearer ' + yotiKey,
+        'Yoti-SDK-Id': yotiSdk,
+        'Content-Type': 'application/json',
+      },
+      body: payload ? JSON.stringify(payload) : undefined,
+      redirect: 'error',
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!response.ok) throw new Error('Yoti request failed');
+    return response.json();
+  }
+
+  function yotiView(id) {
+    const url = new URL(yotiOrigin);
+    url.search = new URLSearchParams({ sessionId: id, sdkId: yotiSdk, locale: 'tr' });
+    return { status: 'pending', url: url.href };
+  }
+
+  async function ageVerification(path, uid, send) {
+    if (await verifiedAdult(uid)) return send(200, { status: 'verified' });
+    if (!yotiEnabled) return send(503, { code: 'age-verification-unavailable' });
+    const ref = db.doc(`chatmiuAgeVerificationSessions/${uid}`);
+    if (path === '/age/start') {
+      const reference = randomUUID();
+      const now = Date.now();
+      const current = await db.runTransaction(async tx => {
+        const state = (await tx.get(ref)).data();
+        if (state?.expiresAt?.toMillis() > now) return state;
+        tx.set(ref, { reference, expiresAt: Timestamp.fromMillis(now + 30_000) });
+        return null;
+      });
+      if (current) {
+        return current.id ? send(200, yotiView(current.id)) : send(429, { code: 'age-verification-busy' });
+      }
+      const session = await yotiRequest('', {
+        type: 'OVER',
+        ttl: 600,
+        reference_id: reference,
+        age_estimation: { allowed: true, threshold: yotiThreshold, level: 'PASSIVE' },
+        digital_id: { allowed: false },
+        doc_scan: { allowed: false },
+        credit_card: { allowed: false },
+        mobile: { allowed: false },
+        biometric_consent_required: true,
+      });
+      const expiry = Date.parse(session.expires_at);
+      if (!yotiSessionPattern.test(session.id) || !Number.isFinite(expiry) || expiry <= Date.now()) {
+        throw new Error('Invalid Yoti session');
+      }
+      const saved = await db.runTransaction(async tx => {
+        if ((await tx.get(ref)).get('reference') !== reference) return false;
+        tx.set(ref, { reference, id: session.id, expiresAt: Timestamp.fromMillis(expiry) });
+        return true;
+      });
+      return saved ? send(200, yotiView(session.id)) : send(429, { code: 'age-verification-busy' });
+    }
+    const state = (await ref.get()).data();
+    if (!state?.id || state.expiresAt.toMillis() <= Date.now()) {
+      return send(200, { status: 'expired' });
+    }
+    const result = await yotiRequest('/' + state.id + '/result');
+    if (result.status === 'PENDING' || result.status === 'IN_PROGRESS') {
+      return send(200, { status: 'pending' });
+    }
+    const passed = result.status === 'COMPLETE' &&
+      result.id === state.id && result.reference_id === state.reference &&
+      result.sdk_id === yotiSdk && result.type === 'OVER' &&
+      result.method === 'AGE_ESTIMATION' &&
+      result.age_estimation?.threshold === yotiThreshold;
+    const applied = await db.runTransaction(async tx => {
+      const latest = (await tx.get(ref)).data();
+      if (latest?.id !== state.id || latest.expiresAt.toMillis() <= Date.now()) return false;
+      if (passed) {
+        tx.set(permissions.doc(uid), {
+          adultVerified: true,
+          ageVerifiedAt: FieldValue.serverTimestamp(),
+          ageVerificationProvider: 'yoti',
+        }, { merge: true });
+      }
+      tx.delete(ref);
+      return passed;
+    });
+    return send(200, { status: applied ? 'verified' : 'unverified' });
+  }
+
+  const routes = new Set(['/token', '/end', '/report', '/moderate', '/age/start', '/age/status']);
   const handler = async (request, response) => {
     const path = request.url?.slice(prefix.length);
     const send = (status, result = {}) => {
@@ -214,6 +310,9 @@ export function broadcastService({ db, auth, apiUrl, clientUrl, key, secret, pre
       const token = await auth.verifyIdToken(authorization.slice(7), true).catch(() => null);
       if (!token || !uidPattern.test(token.uid)) return send(401);
       if (await suspended(token.uid)) return send(403);
+      if (path === '/age/start' || path === '/age/status') {
+        return await ageVerification(path, token.uid, send);
+      }
       // Owners can still end a room if their age verification has been revoked.
       if (path !== '/end' && !await verifiedAdult(token.uid)) {
         return send(403, {code: 'adult-verification-required'});
