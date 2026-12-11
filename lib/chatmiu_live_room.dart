@@ -8,6 +8,7 @@ import 'package:livekit_client/livekit_client.dart' as rtc;
 import 'package:material_ui/material_ui.dart';
 
 import 'chatmiu_data.dart';
+import 'chatmiu_environment.dart';
 import 'chatmiu_theme.dart';
 import 'chatmiu_wallet_page.dart';
 
@@ -20,9 +21,10 @@ class ChatmiuLiveRoom extends StatefulWidget {
 }
 
 class _ChatmiuLiveRoomState extends State<ChatmiuLiveRoom> {
-  static final _server = Uri.tryParse(
-    const String.fromEnvironment('CHATMIU_MEDIA_URL', defaultValue: String.fromEnvironment('CHATMIU_LIVEKIT_URL')),
-  );
+  static const _mediaUrl = String.fromEnvironment('CHATMIU_MEDIA_URL');
+  static final _server = Uri.tryParse(_mediaUrl.isNotEmpty
+      ? _mediaUrl
+      : 'https://chatmiu-backend.onrender.com/broadcast');
   late final _auth = FirebaseAuth.instance;
   late final _uid = _auth.currentUser?.uid;
   rtc.Room? _room;
@@ -96,18 +98,29 @@ class _ChatmiuLiveRoomState extends State<ChatmiuLiveRoom> {
     final account = _auth.currentUser;
     if (account == null || account.uid != _uid) throw const _MediaError('Oturum sona erdi.');
     final idToken = await account.getIdToken();
-    if (_server == null || _server!.toString().isEmpty) {
+    if (idToken == null || idToken.isEmpty) throw const _MediaError('Oturum doğrulanamadı.');
+    final server = _server;
+    if (server == null || !server.hasAuthority ||
+        (ChatmiuEnvironment.cloud && server.scheme != 'https')) {
       throw const _MediaError('Medya sunucusu adresi tanımlı değil.');
     }
     final response = await http.post(
-      _server!.resolve(path),
+      server.replace(path: '${server.path.replaceFirst(RegExp(r'/$'), '')}$path'),
       headers: {
         'Authorization': 'Bearer $idToken',
         'Content-Type': 'application/json',
       },
       body: jsonEncode(payload),
     ).timeout(const Duration(seconds: 12));
-    final fields = jsonDecode(response.body) as Map<String, dynamic>;
+    final decoded = response.headers['content-type']?.contains('application/json') == true
+        ? jsonDecode(response.body) : null;
+    final fields = decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
+    if (fields['code'] == 'adult-verification-required') {
+      throw const _MediaError('Canlı yayın için yaş doğrulaması gerekiyor.');
+    }
+    if (fields['code'] == 'creator-verification-required') {
+      throw const _MediaError('Bu hesapta yayıncı izni etkin değil.');
+    }
     if (fields['code'] == 'invalid-broadcast-details') {
       throw const _MediaError('Geçerli bir yayın başlığı ve kategori girin.');
     }
@@ -128,99 +141,65 @@ class _ChatmiuLiveRoomState extends State<ChatmiuLiveRoom> {
       _busy = true;
     });
     final room = rtc.Room();
-    var adopted = false;
+    rtc.LocalVideoTrack? camera;
+    rtc.LocalAudioTrack? microphone;
     String? grantedRoom;
-    Map<String, dynamic>? grant;
+    var adopted = false;
     try {
       await _release();
       if (!mounted || attempt != _attempt) return;
-
-      // If host, create camera & microphone hardware tracks
+      final grant = await _call('/token', {
+        'role': _host ? 'host' : 'viewer',
+        'room': _host ? null : widget.broadcast!.id,
+        if (_host) ...{'title': _title.text.trim(), 'category': _category},
+      });
+      final roomId = grant['room'];
+      final token = grant['token'];
+      if (roomId is String && _host) grantedRoom = roomId;
+      final signal = ChatmiuEnvironment.cloud
+          ? ChatmiuEnvironment.videoServer(grant['url'])
+          : grant['url'];
+      if (roomId is! String || roomId.isEmpty ||
+          (!_host && roomId != widget.broadcast!.id) ||
+          signal is! String || token is! String || token.isEmpty) {
+        throw const _MediaError('Yayın odası bilgileri doğrulanamadı.');
+      }
+      if (!mounted || attempt != _attempt) return;
+      await room.connect(signal, token).timeout(const Duration(seconds: 15));
+      if (!mounted || attempt != _attempt) return;
       if (_host) {
-        try {
-          _localVideoTrack = await rtc.LocalVideoTrack.createCameraTrack(
-            const rtc.CameraCaptureOptions(
-              cameraPosition: rtc.CameraPosition.front,
-            ),
-          );
-          _localAudioTrack = await rtc.LocalAudioTrack.create();
-        } catch (camErr) {
-          debugPrint('Local Camera Track Error: $camErr');
-        }
-      }
-
-      if (_server != null && _server!.toString().isNotEmpty) {
-        try {
-          grant = await _call('/token', {
-            'role': _host ? 'host' : 'viewer', 'room': _roomId,
-            if (_host) ...{'title': _title.text.trim(), 'category': _category},
-          });
-        } catch (_) {}
-      }
-
-      if (grant != null) {
-        grantedRoom = grant['room'] as String;
+        final publisher = room.localParticipant;
+        if (publisher == null) throw const _MediaError('Yayın odasına katılınamadı.');
+        camera = await rtc.LocalVideoTrack.createCameraTrack(
+          const rtc.CameraCaptureOptions(cameraPosition: rtc.CameraPosition.front),
+        );
+        microphone = await rtc.LocalAudioTrack.create();
         if (!mounted || attempt != _attempt) return;
-        _roomId = grantedRoom;
-        final signal = Uri.tryParse(grant['url'] as String);
-        if (signal != null && signal.userInfo.isEmpty) {
-          try {
-            await room.connect(signal.toString(), grant['token'] as String);
-          } catch (_) {}
-        }
-      } else {
-        if (_host) {
-          final title = _title.text.trim();
-          if (title.isEmpty) throw const _MediaError('Geçerli bir yayın başlığı girin.');
-          final docRef = FirebaseFirestore.instance.collection('chatmiuLive').doc();
-          _roomId = docRef.id;
-          grantedRoom = _roomId;
-
-          String hostName = 'Yayıncı';
-          if (_uid != null) {
-            final userDoc = await FirebaseFirestore.instance.collection('users').doc(_uid).get();
-            final uData = userDoc.data() ?? {};
-            hostName = uData['username'] as String? ?? uData['name'] as String? ?? uData['displayName'] as String? ?? 'Yayıncı';
-          }
-
-          await docRef.set({
-            'hostUid': _uid,
-            'hostName': hostName,
-            'title': title,
-            'category': _category,
-            'viewerCount': 1,
-            'startedAt': FieldValue.serverTimestamp(),
-            'confirmedAt': FieldValue.serverTimestamp(),
-          });
-
-          Timer.periodic(const Duration(seconds: 15), (timer) async {
-            if (_ended || _roomId != docRef.id) {
-              timer.cancel();
-              return;
-            }
-            try {
-              await docRef.update({'confirmedAt': FieldValue.serverTimestamp()});
-            } catch (_) {
-              timer.cancel();
-            }
-          });
-        }
+        await publisher.publishVideoTrack(camera);
+        await publisher.publishAudioTrack(microphone);
       }
-
       if (!mounted || attempt != _attempt) return;
-      if (_host) {
-        try {
-          final publisher = room.localParticipant;
-          if (publisher != null) {
-            if (_localVideoTrack != null) await publisher.publishVideoTrack(_localVideoTrack!);
-            if (_localAudioTrack != null) await publisher.publishAudioTrack(_localAudioTrack!);
+      room.addListener(_refresh);
+      _events = room.createListener()
+        ..on<rtc.RoomReconnectingEvent>((_) {
+          if (mounted && identical(_room, room)) setState(() => _reconnecting = true);
+        })
+        ..on<rtc.RoomReconnectedEvent>((_) {
+          if (mounted && identical(_room, room)) setState(() => _reconnecting = false);
+        })
+        ..on<rtc.RoomDisconnectedEvent>((_) {
+          if (mounted && identical(_room, room)) {
+            setState(() {
+              _reconnecting = false;
+              _error = 'Yayın bağlantısı kesildi.';
+            });
           }
-        } catch (_) {}
-      }
-
-      if (!mounted || attempt != _attempt) return;
+        });
       setState(() {
         _room = room;
+        _roomId = roomId;
+        _localVideoTrack = camera;
+        _localAudioTrack = microphone;
         _camera = true;
         _frontCamera = true;
         _microphone = true;
@@ -230,25 +209,18 @@ class _ChatmiuLiveRoomState extends State<ChatmiuLiveRoom> {
       if (mounted && attempt == _attempt) setState(() => _error = error.message);
     } catch (_) {
       if (mounted && attempt == _attempt) {
-        if (_host && _roomId != null) {
-          setState(() {
-            _room = room;
-            _camera = true;
-            _microphone = true;
-          });
-          adopted = true;
-          return;
-        }
         setState(() => _error = _host
-          ? 'Yayın başlatılamadı. Bağlantınızı ve kamera/mikrofon izinlerini kontrol edin.'
+          ? 'Yayın başlatılamadı. Bağlantıyı ve kamera/mikrofon izinlerini kontrol edin.'
           : 'Yayın bağlantısı kurulamadı.');
       }
     } finally {
       if (!adopted) {
-        await _closeRoom(room);
-        if (_host && grantedRoom != null && grant != null) {
-          await _endOnServer(grantedRoom);
-          if (attempt == _attempt) _roomId = null;
+        try {
+          await camera?.dispose();
+          await microphone?.dispose();
+        } finally {
+          await _closeRoom(room);
+          if (grantedRoom != null) await _endOnServer(grantedRoom);
         }
       }
       if (mounted && attempt == _attempt) setState(() => _busy = false);
@@ -402,7 +374,6 @@ class _ChatmiuLiveRoomState extends State<ChatmiuLiveRoom> {
     });
     unawaited(_release());
     if (_host && id != null) {
-      FirebaseFirestore.instance.collection('chatmiuLive').doc(id).delete().catchError((_) {});
       unawaited(_endOnServer(id));
     }
     if (mounted) Navigator.pop(context);
@@ -417,7 +388,6 @@ class _ChatmiuLiveRoomState extends State<ChatmiuLiveRoom> {
     final id = _roomId;
     unawaited(_release());
     if (_host && id != null && !_ended) {
-      FirebaseFirestore.instance.collection('chatmiuLive').doc(id).delete().catchError((_) {});
       unawaited(_endOnServer(id));
     }
     super.dispose();
