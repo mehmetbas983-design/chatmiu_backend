@@ -121,14 +121,26 @@ export function matchHttpHandler({ deployment, auth, db, video }) {
       }
       if (!actions.has(body.action) ||
           (deployment.testPair && body.action === 'join' && body.mode !== 'video')) return send(400);
-      stage = 'match';
+      stage = 'match-media-evidence';
       const observed = video && (body.action !== 'leave' || deployment.cloud)
         ? await video.evidence(token.uid) : {};
+      stage = 'match-transaction';
       return send(200, await match(db, token.uid, body.action, body.message, Date.now(), body.country,
         {...observed,enabled:!!video,requested:body.mode === 'video',production:deployment.cloud,testPair:deployment.testPair}));
-    } catch {
+    } catch (error) {
       const requestId = randomUUID();
-      console.error(JSON.stringify({ event: 'match-request-failed', requestId, stage }));
+      const errorCode = String(error?.code ?? error?.name ?? 'unknown');
+      const message = typeof error?.message === 'string' ? error.message : '';
+      const category = /reads.*before.*writes|read after write/i.test(message) ? 'transaction-order'
+        : /index/i.test(message) ? 'index'
+        : /permission|denied/i.test(message) ? 'permission'
+        : /undefined|unsupported field value/i.test(message) ? 'field-value'
+        : /quota|exhausted/i.test(message) ? 'quota' : 'other';
+      const location = error?.stack?.match(/(?:match_http|match_video|match)\.mjs:\d+:\d+/)?.[0];
+      console.error(JSON.stringify({
+        event: 'match-request-failed', requestId, stage, category, location,
+        code: /^[A-Za-z0-9_-]{1,48}$/.test(errorCode) ? errorCode : 'unknown',
+      }));
       return send(503, {error: 'service-unavailable', requestId});
     }
   };
