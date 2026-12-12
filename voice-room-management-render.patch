@@ -1,0 +1,73 @@
+diff --git a/tools/chatmiu-media/match_http.mjs b/tools/chatmiu-media/match_http.mjs
+--- a/tools/chatmiu-media/match_http.mjs
++++ b/tools/chatmiu-media/match_http.mjs
+@@ -96,1 +96,3 @@
+-        const grant = await video?.voiceRoomToken(token.uid, body.roomId);
++        const grant = body.action == null
++          ? await video?.voiceRoomToken(token.uid, body.roomId)
++          : await video?.moderateVoiceRoom(token.uid, body.roomId, body.action, body.target);
+diff --git a/tools/chatmiu-media/match_video.mjs b/tools/chatmiu-media/match_video.mjs
+--- a/tools/chatmiu-media/match_video.mjs
++++ b/tools/chatmiu-media/match_video.mjs
+@@ -53,1 +53,48 @@
+-  async function voiceRoomToken(uid, id) {
++  const voiceRoomId = /^[A-Za-z0-9]{20}$/;
++  const voiceMemberId = /^[A-Za-z0-9_-]{1,128}$/;
++  const voiceBlock = (id, uid) => db.doc(`chatmiuVoiceRoomBlocks/${id}/members/${uid}`);
++
++  async function moderateVoiceRoom(uid, id, action, target) {
++    if (testPair || typeof id !== 'string' || !voiceRoomId.test(id) ||
++        !['list', 'kick', 'block'].includes(action)) return null;
++    const reference = db.doc(`chatmiuVoiceRooms/${id}`);
++    const [listing, moderation] = await db.getAll(reference, db.doc(`accountModeration/${uid}`));
++    if (listing.get('hostUid') !== uid || moderation.get('suspended') === true) return null;
++    const mediaRoom = `chatmiu-voice-${id}`;
++
++    if (action === 'list') {
++      const participants = (await rtc.listParticipants(mediaRoom))
++        .filter(peer => peer.identity !== uid && voiceMemberId.test(peer.identity));
++      if (!participants.length) return {participants: []};
++      const profiles = await db.getAll(...participants.map(peer => db.doc(`users/${peer.identity}`)));
++      return {participants: participants.map((peer, index) => {
++        const profile = profiles[index];
++        const name = [profile.get('username'), profile.get('name'), profile.get('displayName')]
++          .find(value => typeof value === 'string' && value.trim());
++        return {uid: peer.identity, name: name?.trim().slice(0, 80) || 'Katılımcı'};
++      })};
++    }
++
++    if (typeof target !== 'string' || !voiceMemberId.test(target) || target === uid) return null;
++    const ok = await db.runTransaction(async transaction => {
++      const current = await transaction.get(reference);
++      if (current.get('hostUid') !== uid) return false;
++      if (action === 'block') {
++        transaction.set(voiceBlock(id, target), {blockedAt: FieldValue.serverTimestamp()});
++      }
++      const seats = current.get('seats');
++      if (Array.isArray(seats) && seats.some(seat => seat?.uid === target)) {
++        transaction.update(reference, {seats: seats.map(seat => seat?.uid === target ? {} : seat)});
++      }
++      return true;
++    });
++    if (!ok) return null;
++    try {
++      await rtc.removeParticipant(mediaRoom, target);
++    } catch (error) {
++      if (error?.status !== 404 && error?.code !== 'not_found') throw error;
++    }
++    return {removed: true};
++  }
++
++  async function voiceRoomToken(uid, id) {
+@@ -59,1 +106,1 @@
+-    const checks = [db.doc(`accountModeration/${uid}`)];
++    const checks = [db.doc(`accountModeration/${uid}`), voiceBlock(id, uid)];
+@@ -67,1 +114,1 @@
+-    const [memberModeration, hostModeration, ...blocks] = await db.getAll(...checks);
++    const [memberModeration, roomBlock, hostModeration, ...blocks] = await db.getAll(...checks);
+@@ -68,1 +115,1 @@
+-    if (memberModeration.get('suspended') === true ||
++    if (roomBlock.exists || memberModeration.get('suspended') === true ||
+@@ -162,1 +209,1 @@
+-  return {token,voiceRoomToken,report,block,sweep};
++  return {token,voiceRoomToken,moderateVoiceRoom,report,block,sweep};

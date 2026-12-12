@@ -39,6 +39,9 @@ export function matchDeployment(env, isolated = false) {
   }
   const testPair = env.CHATMIU_MATCH_TEST_PAIR?.split(',').map(uid => uid.trim());
   const managedTest = env.CHATMIU_MANAGED_MATCH_TEST === 'true';
+  if (pilot && bind !== 'loopback' && !managedTest) {
+    throw Error('Pilot modu yalnızca loopback veya yönetilen test modunda çalışabilir.');
+  }
   if (managedTest && (bind !== 'managed' || !pilot || !testPair)) {
     throw Error('Yönetilen kapalı test için pilot ve iki test hesabı gerekir.');
   }

@@ -11,6 +11,7 @@ const productionFee = gender => gender === 'male' ? entryFee : 0;
 const lease = 9000;
 const minute = 60_000;
 const grace = 15_000;
+const videoTopUpGrace = 10_000;
 const packages = new Map([['100', 100], ['300', 300], ['750', 750], ['1500', 1500]]);
 const operationId = /^[A-Za-z0-9]{20}$/;
 
@@ -52,11 +53,11 @@ export function testPurchase(db, uid, packageId, operation) {
   });
 }
 
-function debit(tx, wallet, value, amount, room, sequence, openingChat = false) {
+function debit(tx, wallet, value, amount, room, sequence, openingChat = false, useTicket = true) {
   let paidWithTicket = false;
   let fromBonus = 0;
   let fromPurchased = 0;
-  if (!openingChat && amount > 0 && value.tickets > 0) {
+  if (useTicket && !openingChat && amount > 0 && value.tickets > 0) {
     value.tickets -= 1;
     paidWithTicket = true;
   } else {
@@ -231,6 +232,7 @@ export function match(db, uid, action, message, now = Date.now(), country = 'TR'
         ? (isVideo && fee > 0 ? minuteFee : 0)
         : minuteFee);
       const needsMinute = minuteFees.some(fee => fee > 0);
+      const timedVideo = video.production && isVideo && needsMinute;
       if (!values.every((value, index) => fees[index] === 0 || valid(value))) {
         tx.update(reference, closed);
         tx.delete(own);
@@ -238,13 +240,14 @@ export function match(db, uid, action, message, now = Date.now(), country = 'TR'
       }
       session.seen[uid] = now;
       const charge = () => values.forEach((value, index) => {
-        if (minuteFees[index] > 0) debit(tx, refs[index], value, minuteFees[index], reference.id, session.sequence);
+        if (minuteFees[index] > 0) debit(tx, refs[index], value, minuteFees[index], reference.id, session.sequence, false, !timedVideo);
       });
       const lacking = (amount) => session.members.filter((_, index) =>
-        minuteFees[index] > 0 && !canAfford(values[index], amount));
+        minuteFees[index] > 0 && !(timedVideo
+          ? total(values[index]) >= amount : canAfford(values[index], amount)));
       const pause = (amount, at, owed) => {
         session.state = 'paused';
-        session.pauseUntil = at + grace;
+        session.pauseUntil = at + (timedVideo ? videoTopUpGrace : grace);
         session.needsCoins = lacking(amount);
         session.owed = owed;
       };
@@ -259,13 +262,14 @@ export function match(db, uid, action, message, now = Date.now(), country = 'TR'
       if (session.state === 'connecting' &&
         session.members.every((member) => session.seen[member] != null)) {
         if (values.some((value, index) => fees[index] > 0 &&
-          !canAfford(value, fees[index] + (video.production ? minuteFees[index] : 0)))) {
+          !(timedVideo ? total(value) >= fees[index] + minuteFees[index]
+            : canAfford(value, fees[index] + (video.production ? minuteFees[index] : 0))))) {
           tx.update(reference, closed);
           tx.delete(own);
           return { ...closed, error: 'insufficient-coins' };
         }
         values.forEach((value, index) => {
-          if (fees[index] > 0) debit(tx, refs[index], value, fees[index], reference.id, 0);
+          if (fees[index] > 0) debit(tx, refs[index], value, fees[index], reference.id, 0, false, !timedVideo);
         });
         session.sequence = 1;
         session.state = 'active';
@@ -275,10 +279,12 @@ export function match(db, uid, action, message, now = Date.now(), country = 'TR'
           charge();
           session.sequence++;
           session.dueAt += minute;
-        } else if (video.production) {
-          tx.update(reference, closed);
-          tx.delete(own);
-          return { ...closed, reason: 'insufficient-coins' };
+          if (timedVideo && lacking(minuteFee).length) {
+            session.remaining = minute;
+            pause(minuteFee, now, false);
+          }
+        } else if (timedVideo) {
+          pause(minuteFee, now, true);
         } else {
           pause(minuteFee, now, true);
         }
@@ -286,11 +292,21 @@ export function match(db, uid, action, message, now = Date.now(), country = 'TR'
         if (now >= session.pauseUntil) {
           tx.update(reference, closed);
           tx.delete(own);
-          return closed;
+          return timedVideo ? { ...closed, reason: 'insufficient-coins' } : closed;
         }
         const minimum = session.owed || video.production ? minuteFee : 1;
         session.needsCoins = lacking(minimum);
-        if (!session.needsCoins.length && isVideo) {
+        if (!session.needsCoins.length && timedVideo) {
+          if (session.owed) {
+            charge();
+            session.sequence++;
+          }
+          session.mediaRoom = randomUUID();
+          session.state = 'active';
+          session.dueAt = now + minute;
+          session.pauseUntil = null;
+          session.owed = false;
+        } else if (!session.needsCoins.length && isVideo) {
           session.mediaRoom = randomUUID();
           session.state = 'reconnecting';
           session.reconnectUntil = now + 20000;
@@ -307,7 +323,7 @@ export function match(db, uid, action, message, now = Date.now(), country = 'TR'
         }
       }
       const minimumToContinue = video.production ? minuteFee : 1;
-      if (session.state === 'active' && lacking(minimumToContinue).length) {
+      if (!timedVideo && session.state === 'active' && lacking(minimumToContinue).length) {
         session.remaining = Math.max(0, session.dueAt - now);
         pause(minimumToContinue, now, false);
       }
@@ -327,8 +343,10 @@ export function match(db, uid, action, message, now = Date.now(), country = 'TR'
     }
     if (action !== 'join' && !(action === 'poll' && state?.waiting)) return closed;
     const mode = action === 'join' ? (video.requested ? 'video' : 'text') : state.mode ?? 'text';
-    const selected = action === 'join' ? country : state.country ?? 'TR';
-    if (!matchCountries.has(selected)) return { ...closed, error: 'invalid-country' };
+    const rawCountry = typeof country === 'string' ? country.trim().toUpperCase() : 'GLOBAL';
+    const selected = action === 'join'
+      ? (matchCountries.has(rawCountry) ? rawCountry : 'GLOBAL')
+      : (state.country && matchCountries.has(state.country) ? state.country : 'GLOBAL');
     const [wallet, eligibility] = await tx.getAll(
       walletRef(db, uid), db.doc(`chatmiuCreatorEligibility/${uid}`),
     );
@@ -346,7 +364,8 @@ export function match(db, uid, action, message, now = Date.now(), country = 'TR'
     }
     const fee = isolated ? 0 : video.production ? productionFee(gender) : countryFee(selected);
     const required = fee + (video.production && fee > 0 && mode === 'video' ? minuteFee : 0);
-    if (required > 0 && (!valid(funds) || !canAfford(funds, required))) {
+    const cashVideo = video.production && mode === 'video';
+    if (required > 0 && (!valid(funds) || !(cashVideo ? total(funds) >= required : canAfford(funds, required)))) {
       if (state?.waiting) tx.delete(own);
       return { ...closed, error: 'insufficient-coins', requiredCoins: required };
     }
@@ -356,53 +375,44 @@ export function match(db, uid, action, message, now = Date.now(), country = 'TR'
           .filter(candidate => candidate.exists && candidate.get('waiting') === true && candidate.get('waitingAt') >= now - lease);
     } else {
       try {
-        if (selected !== 'GLOBAL') {
-          const exactSnap = await tx.get(waiting.where('home', '==', selected).where('country', '==', home));
-          candidates = exactSnap.docs;
-        }
+        const generalSnap = await tx.get(db.collection(players));
+        candidates = generalSnap.docs;
       } catch (err) {
         candidates = [];
-      }
-      if (candidates.length === 0 || selected === 'GLOBAL' || gender === 'male') {
-        const generalSnap = await tx.get(waiting);
-        const docMap = new Map();
-        for (const doc of [...candidates, ...generalSnap.docs]) {
-          docMap.set(doc.id, doc);
-        }
-        candidates = Array.from(docMap.values());
       }
     }
     for (const candidate of candidates) {
       if (!candidate || !candidate.exists || candidate.id === uid) continue;
       const candidateData = candidate.data();
       if (!candidateData || candidateData.waiting !== true || candidateData.room != null) continue;
-      if (candidateData.waitingAt == null || candidateData.waitingAt < now - lease) {
-        deferWrite(() => tx.delete(candidate.ref));
-        continue;
-      }
+      if (candidateData.waitingAt == null || candidateData.waitingAt < now - lease) continue;
       if ((video.testPair && !video.testPair.includes(candidate.id)) ||
           (candidateData.mode ?? 'text') !== mode) continue;
       if (mode === 'video' && !await declaredAdultVideoDemo(tx,db,candidate.id,deferWrite)) continue;
 
       const candidateUserDoc = await tx.get(db.doc(`users/${candidate.id}`));
-      if (!candidateUserDoc.exists) continue;
-
       const peerGender = video.production ? candidateUserDoc.get('declaredGender') : null;
       if (video.production && (!recognizedGender(peerGender) || peerGender === gender)) continue;
       const peerFee = isolated ? 0 : video.production ? productionFee(peerGender) : countryFee(home);
       const peerRequired = peerFee + (video.production && peerFee > 0 && mode === 'video' ? minuteFee : 0);
       const peerWalletDoc = await tx.get(walletRef(db, candidate.id));
       const peerFunds = balance(peerWalletDoc);
-      if ((peerRequired > 0 && (!valid(peerFunds) || !canAfford(peerFunds, peerRequired))) ||
+      if ((peerRequired > 0 && (!valid(peerFunds) ||
+          !(cashVideo ? total(peerFunds) >= peerRequired : canAfford(peerFunds, peerRequired)))) ||
           !await allowed(tx, db, uid, candidate.id)) continue;
 
       const session = {
-        members: [candidate.id, uid], state: 'connecting',
+        members: [candidate.id, uid], state: cashVideo ? 'active' : 'connecting',
         seen: { [candidate.id]: now, [uid]: now }, createdAt: now,
-        sequence: 0, messages: [], entryFees: [peerFee, fee],
+        sequence: cashVideo ? 1 : 0, messages: [], entryFees: [peerFee, fee],
+        ...(cashVideo ? { dueAt: now + minute } : {}),
         ...(video.production ? { declaredGenderPricing: true } : {}),
         ...(mode === 'video' ? { mode, mediaRoom: draftRoom } : {}),
       };
+      if (cashVideo) {
+        if (peerFee > 0) debit(tx, walletRef(db, candidate.id), peerFunds, peerFee, draftRoom, 0, false, false);
+        if (fee > 0) debit(tx, walletRef(db, uid), funds, fee, draftRoom, 0, false, false);
+      }
       tx.create(db.doc(`${matches}/${draftRoom}`), session);
       tx.set(own, { room: draftRoom, waiting: false, waitingAt: null });
       tx.set(candidate.ref, { room: draftRoom, waiting: false, waitingAt: null });

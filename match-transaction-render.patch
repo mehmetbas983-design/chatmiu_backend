@@ -1,0 +1,43 @@
+diff --git a/tools/chatmiu-media/match.mjs b/tools/chatmiu-media/match.mjs
+--- a/tools/chatmiu-media/match.mjs
++++ b/tools/chatmiu-media/match.mjs
+@@ -169,1 +169,1 @@
+-async function declaredAdultVideoDemo(tx, db, uid, production) {
++async function declaredAdultVideoDemo(tx, db, uid, deferWrite) {
+@@ -174,1 +174,1 @@
+-    tx.set(db.doc(`users/${uid}`), { declaredAdult: true, adultDeclaredAt: FieldValue.serverTimestamp() }, { merge: true });
++    deferWrite(() => tx.set(db.doc(`users/${uid}`), { declaredAdult: true, adultDeclaredAt: FieldValue.serverTimestamp() }, { merge: true }));
+@@ -177,1 +177,1 @@
+-    tx.set(db.doc(`demoChatAccess/${uid}`), { allowed: true }, { merge: true });
++    deferWrite(() => tx.set(db.doc(`demoChatAccess/${uid}`), { allowed: true }, { merge: true }));
+@@ -190,2 +190,2 @@
+-  const draftRoom = randomUUID();
+-  return db.runTransaction(async (tx) => {
++  const draftRoom = randomUUID();
++  const run = async (tx, deferWrite) => {
+@@ -219,1 +219,1 @@
+-        if (!(await Promise.all(session.members.map(member => declaredAdultVideoDemo(tx,db,member,video.production)))).every(Boolean)) {
++        if (!(await Promise.all(session.members.map(member => declaredAdultVideoDemo(tx,db,member,deferWrite)))).every(Boolean)) {
+@@ -336,1 +336,1 @@
+-      await declaredAdultVideoDemo(tx, db, uid, video.production);
++      await declaredAdultVideoDemo(tx, db, uid, deferWrite);
+@@ -380,1 +380,1 @@
+-        tx.delete(candidate.ref);
++        deferWrite(() => tx.delete(candidate.ref));
+@@ -385,1 +385,1 @@
+-      if (mode === 'video' && !await declaredAdultVideoDemo(tx,db,candidate.id,video.production)) continue;
++      if (mode === 'video' && !await declaredAdultVideoDemo(tx,db,candidate.id,deferWrite)) continue;
+@@ -412,3 +412,10 @@
+-    return { state: 'waiting' };
+-  });
+-}
++    return { state: 'waiting' };
++  };
++
++  return db.runTransaction(async tx => {
++    const writes = [];
++    const result = await run(tx, write => writes.push(write));
++    for (const write of writes) write();
++    return result;
++  });
++}

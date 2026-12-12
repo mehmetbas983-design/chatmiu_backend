@@ -1,18 +1,110 @@
 import 'dart:async';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'chatmiu_data.dart';
 import 'chatmiu_theme.dart';
 import 'chatmiu_live_room.dart';
+import 'chatmiu_profile_follows.dart';
 import 'chatmiu_wallet_page.dart';
 import 'chatmiu_stories_page.dart';
 import 'chatmiu_voice_rooms.dart';
+
+Future<Uint8List> _preparePostPhoto(Uint8List bytes) async {
+  // Leave room for the caption and metadata in Firestore's document.
+  const maxPhotoBytes = 700 * 1024;
+  if (bytes.length <= maxPhotoBytes) return bytes;
+
+  for (final longestEdge in [1024, 768, 512, 384]) {
+    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+    final codec = await ui.instantiateImageCodecWithSize(
+      buffer,
+      getTargetSize: (width, height) {
+        if (width <= longestEdge && height <= longestEdge) {
+          return ui.TargetImageSize(width: width, height: height);
+        }
+        return width >= height
+            ? ui.TargetImageSize(width: longestEdge)
+            : ui.TargetImageSize(height: longestEdge);
+      },
+    );
+    try {
+      final frame = await codec.getNextFrame();
+      try {
+        final png = await frame.image.toByteData(format: ui.ImageByteFormat.png);
+        if (png != null && png.lengthInBytes <= maxPhotoBytes) {
+          return png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes);
+        }
+      } finally {
+        frame.image.dispose();
+      }
+    } finally {
+      codec.dispose();
+    }
+  }
+  throw const FormatException('Gönderi fotoğrafı çok büyük.');
+}
+
+class _PostAuthorProfile extends StatelessWidget {
+  const _PostAuthorProfile({
+    required this.authorUid,
+    required this.authorName,
+    required this.avatarUrl,
+    required this.country,
+  });
+
+  final String authorUid;
+  final String authorName;
+  final String? avatarUrl;
+  final String country;
+
+  @override
+  Widget build(BuildContext context) {
+    final currentUid = FirebaseAuth.instance.currentUser?.uid;
+    final avatar = avatarUrl;
+    final image = avatar != null && avatar.startsWith('http')
+        ? NetworkImage(avatar)
+        : null;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Profil')),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(24),
+          children: [
+            Center(
+              child: CircleAvatar(
+                radius: 48,
+                foregroundImage: image,
+                child: Text(authorName.isEmpty ? 'U' : authorName[0].toUpperCase()),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              authorName,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.headlineSmall,
+            ),
+            Text(country, textAlign: TextAlign.center),
+            if (currentUid != null && currentUid != authorUid) ...[
+              const SizedBox(height: 16),
+              Center(
+                child: ProfileFollowButton(
+                  uid: currentUid,
+                  peer: authorUid,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 class DiscoverMenu extends StatelessWidget {
   const DiscoverMenu({super.key});
@@ -94,209 +186,218 @@ class _DiscoverPageState extends State<DiscoverPage> {
     final imageController = TextEditingController();
     Uint8List? selectedImageBytes;
     bool isUploading = false;
+    bool isPicking = false;
 
-    showModalBottomSheet(
+    showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: ChatmiuTheme.panel,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (context) => StatefulBuilder(
         builder: (context, setModalState) {
-          return Padding(
-            padding: EdgeInsets.fromLTRB(20, 20, 20, MediaQuery.of(context).viewInsets.bottom + 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text('✨ Keşfet\'te Gönderi Paylaş', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: textController,
-                  maxLines: 3,
-                  style: const TextStyle(color: Colors.white),
-                  decoration: const InputDecoration(
-                    hintText: 'Ne düşünüyorsun? Herkese açık paylaş...',
-                    hintStyle: TextStyle(color: ChatmiuTheme.muted),
-                    filled: true,
-                    fillColor: Color(0x33FFFFFF),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.all(Radius.circular(12)), borderSide: BorderSide.none),
-                  ),
-                ),
-                const SizedBox(height: 12),
+          Future<void> pickPhoto(ImageSource source) async {
+            setModalState(() => isPicking = true);
+            try {
+              final photo = await ImagePicker().pickImage(
+                source: source,
+                maxWidth: 1440,
+                maxHeight: 1440,
+                imageQuality: 85,
+              );
+              if (photo == null || !context.mounted) return;
+              final bytes = await _preparePostPhoto(await photo.readAsBytes());
+              if (context.mounted) {
+                setModalState(() => selectedImageBytes = bytes);
+              }
+            } catch (_) {
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Fotoğraf açılamadı. Başka bir fotoğraf seçin.')),
+                );
+              }
+            } finally {
+              if (context.mounted) setModalState(() => isPicking = false);
+            }
+          }
 
-                // Selected Image Preview or Picker Buttons
-                if (selectedImageBytes != null) ...[
-                  Stack(
-                    alignment: Alignment.topRight,
-                    children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
-                        child: Image.memory(
-                          selectedImageBytes!,
-                          height: 170,
-                          width: double.infinity,
-                          fit: BoxFit.cover,
-                        ),
-                      ),
-                      Positioned(
-                        top: 8,
-                        right: 8,
-                        child: CircleAvatar(
-                          backgroundColor: const Color(0xB3000000),
-                          radius: 16,
-                          child: IconButton(
-                            padding: EdgeInsets.zero,
-                            icon: const Icon(Icons.close, color: Colors.white, size: 18),
-                            onPressed: () => setModalState(() {
-                              selectedImageBytes = null;
-                              imageController.clear();
-                            }),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                ] else ...[
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: () async {
-                            final picker = ImagePicker();
-                            final file = await picker.pickImage(source: ImageSource.gallery, maxWidth: 1024, maxHeight: 1024, imageQuality: 80);
-                            if (file != null) {
-                              final bytes = await file.readAsBytes();
-                              setModalState(() => selectedImageBytes = bytes);
-                            }
-                          },
-                          icon: const Icon(Icons.photo_library, color: Color(0xFFC7A0FA)),
-                          label: const Text('Galeriden Seç', style: TextStyle(color: Colors.white)),
-                          style: OutlinedButton.styleFrom(
-                            side: const BorderSide(color: Color(0xFF942074)),
-                            padding: const EdgeInsets.symmetric(vertical: 12),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: () async {
-                            final picker = ImagePicker();
-                            final file = await picker.pickImage(source: ImageSource.camera, maxWidth: 1024, maxHeight: 1024, imageQuality: 80);
-                            if (file != null) {
-                              final bytes = await file.readAsBytes();
-                              setModalState(() => selectedImageBytes = bytes);
-                            }
-                          },
-                          icon: const Icon(Icons.camera_alt, color: Color(0xFFC7A0FA)),
-                          label: const Text('Kamera', style: TextStyle(color: Colors.white)),
-                          style: OutlinedButton.styleFrom(
-                            side: const BorderSide(color: Color(0xFF942074)),
-                            padding: const EdgeInsets.symmetric(vertical: 12),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
+          return SingleChildScrollView(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(20, 20, 20, MediaQuery.of(context).viewInsets.bottom + 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text('✨ Keşfet\'te Gönderi Paylaş', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 16),
                   TextField(
-                    controller: imageController,
-                    style: const TextStyle(color: Colors.white, fontSize: 13),
+                    controller: textController,
+                    maxLines: 3,
+                    style: const TextStyle(color: Colors.white),
                     decoration: const InputDecoration(
-                      hintText: 'Veya Fotoğraf Web URL (https://...)',
-                      hintStyle: TextStyle(color: ChatmiuTheme.muted, fontSize: 12),
+                      hintText: 'Ne düşünüyorsun? Herkese açık paylaş...',
+                      hintStyle: TextStyle(color: ChatmiuTheme.muted),
                       filled: true,
-                      fillColor: Color(0x22FFFFFF),
+                      fillColor: Color(0x33FFFFFF),
                       border: OutlineInputBorder(borderRadius: BorderRadius.all(Radius.circular(12)), borderSide: BorderSide.none),
-                      contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                      prefixIcon: Icon(Icons.link, color: ChatmiuTheme.muted, size: 18),
                     ),
                   ),
                   const SizedBox(height: 12),
-                ],
 
-                // Post Share Button
-                FilledButton(
-                  onPressed: isUploading
-                      ? null
-                      : () async {
-                          final text = textController.text.trim();
-                          final manualUrl = imageController.text.trim();
-                          if (text.isEmpty && selectedImageBytes == null && manualUrl.isEmpty) {
-                            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Lütfen bir metin yazın veya fotoğraf ekleyin.')));
-                            return;
-                          }
+                  // Selected Image Preview or Picker Buttons
+                  if (selectedImageBytes != null) ...[
+                    Stack(
+                      alignment: Alignment.topRight,
+                      children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(12),
+                          child: Image.memory(
+                            selectedImageBytes!,
+                            height: 170,
+                            width: double.infinity,
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                        Positioned(
+                          top: 8,
+                          right: 8,
+                          child: CircleAvatar(
+                            backgroundColor: const Color(0xB3000000),
+                            radius: 16,
+                            child: IconButton(
+                              padding: EdgeInsets.zero,
+                              icon: const Icon(Icons.close, color: Colors.white, size: 18),
+                              onPressed: isUploading ? null : () => setModalState(() {
+                                selectedImageBytes = null;
+                                imageController.clear();
+                              }),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                  ] else ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: isPicking || isUploading
+                                ? null
+                                : () => pickPhoto(ImageSource.gallery),
+                            icon: const Icon(Icons.photo_library, color: Color(0xFFC7A0FA)),
+                            label: const Text('Galeriden Seç', style: TextStyle(color: Colors.white)),
+                            style: OutlinedButton.styleFrom(
+                              side: const BorderSide(color: Color(0xFF942074)),
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: isPicking || isUploading
+                                ? null
+                                : () => pickPhoto(ImageSource.camera),
+                            icon: const Icon(Icons.camera_alt, color: Color(0xFFC7A0FA)),
+                            label: const Text('Kamera', style: TextStyle(color: Colors.white)),
+                            style: OutlinedButton.styleFrom(
+                              side: const BorderSide(color: Color(0xFF942074)),
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: imageController,
+                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                      decoration: const InputDecoration(
+                        hintText: 'Veya Fotoğraf Web URL (https://...)',
+                        hintStyle: TextStyle(color: ChatmiuTheme.muted, fontSize: 12),
+                        filled: true,
+                        fillColor: Color(0x22FFFFFF),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.all(Radius.circular(12)), borderSide: BorderSide.none),
+                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        prefixIcon: Icon(Icons.link, color: ChatmiuTheme.muted, size: 18),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
 
-                          final user = FirebaseAuth.instance.currentUser;
-                          if (user == null) return;
+                  // Post Share Button
+                  FilledButton(
+                    onPressed: isUploading || isPicking
+                        ? null
+                        : () async {
+                            final text = textController.text.trim();
+                            final manualUrl = imageController.text.trim();
+                            if (text.isEmpty && selectedImageBytes == null && manualUrl.isEmpty) {
+                              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Lütfen bir metin yazın veya fotoğraf ekleyin.')));
+                              return;
+                            }
 
-                          setModalState(() => isUploading = true);
+                            final user = FirebaseAuth.instance.currentUser;
+                            if (user == null) return;
 
-                          try {
-                            String? finalImageUrl = manualUrl.isNotEmpty ? manualUrl : null;
+                            final photo = selectedImageBytes;
+                            final photoUrl = photo == null && manualUrl.isNotEmpty
+                                ? manualUrl
+                                : null;
+                            setModalState(() => isUploading = true);
 
-                            if (selectedImageBytes != null) {
-                              try {
-                                final storageRef = FirebaseStorage.instance
-                                    .ref()
-                                    .child('chatmiuPosts')
-                                    .child('${user.uid}_${DateTime.now().millisecondsSinceEpoch}.jpg');
-                                final uploadTask = await storageRef.putData(
-                                  selectedImageBytes!,
-                                  SettableMetadata(contentType: 'image/jpeg'),
+                            try {
+                              final userDoc = await FirebaseFirestore.instance.collection('users').doc(user.uid).get();
+                              final uData = userDoc.data() ?? {};
+                              final name = uData['username'] as String? ??
+                                  uData['name'] as String? ??
+                                  uData['displayName'] as String? ??
+                                  user.displayName ??
+                                  (user.email != null && user.email!.contains('@') ? user.email!.split('@').first : 'Kullanıcı');
+                              final country = uData['country'] as String? ?? 'TR';
+                              final avatar = uData['photoUrl'] as String? ?? uData['avatarUrl'] as String? ?? uData['profileImageUrl'] as String? ?? user.photoURL;
+
+                              await FirebaseFirestore.instance.collection('chatmiuPosts').add({
+                                'uid': user.uid,
+                                'authorName': name,
+                                'authorAvatar': avatar,
+                                'country': country,
+                                'text': text,
+                                'imageUrl': photoUrl,
+                                if (photo != null) 'imageBytes': Blob(photo),
+                                'likes': <String>[],
+                                'createdAt': FieldValue.serverTimestamp(),
+                              });
+
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('Gönderiniz Keşfet\'te paylaşıldı.')),
                                 );
-                                finalImageUrl = await uploadTask.ref.getDownloadURL();
-                              } catch (storageErr) {
-                                throw Exception('Fotoğraf yüklenemedi: $storageErr');
+                                Navigator.pop(context);
+                              }
+                            } catch (_) {
+                              if (context.mounted) {
+                                setModalState(() => isUploading = false);
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('Gönderi paylaşılamadı. Tekrar deneyin.')),
+                                );
                               }
                             }
-
-                            final userDoc = await FirebaseFirestore.instance.collection('users').doc(user.uid).get();
-                            final uData = userDoc.data() ?? {};
-                            final name = uData['username'] as String? ??
-                                uData['name'] as String? ??
-                                uData['displayName'] as String? ??
-                                user.displayName ??
-                                (user.email != null && user.email!.contains('@') ? user.email!.split('@').first : 'Kullanıcı');
-                            final country = uData['country'] as String? ?? 'TR';
-                            final avatar = uData['photoUrl'] as String? ?? uData['avatarUrl'] as String? ?? uData['profileImageUrl'] as String? ?? user.photoURL;
-
-                            await FirebaseFirestore.instance.collection('chatmiuPosts').add({
-                              'uid': user.uid,
-                              'authorName': name,
-                              'authorAvatar': avatar,
-                              'country': country,
-                              'text': text,
-                              'imageUrl': finalImageUrl,
-                              'likes': <String>[],
-                              'createdAt': FieldValue.serverTimestamp(),
-                            });
-
-                            if (context.mounted) {
-                              Navigator.pop(context);
-                              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('🎉 Gönderiniz fotoğraflı olarak Keşfet\'te yayınlandı!')));
-                            }
-                          } catch (e) {
-                            setModalState(() => isUploading = false);
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('⚠️ Paylaşılamadı: $e')));
-                            }
-                          }
-                        },
-                  style: FilledButton.styleFrom(backgroundColor: const Color(0xFF942074), padding: const EdgeInsets.symmetric(vertical: 14)),
-                  child: isUploading
-                      ? const Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            SizedBox(width: 18, height: 18, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)),
-                            SizedBox(width: 10),
-                            Text('Fotoğraf Yükleniyor...', style: TextStyle(fontWeight: FontWeight.bold)),
-                          ],
-                        )
-                      : const Text('Keşfet\'te Paylaş 🚀', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                ),
-              ],
+                          },
+                    style: FilledButton.styleFrom(backgroundColor: const Color(0xFF942074), padding: const EdgeInsets.symmetric(vertical: 14)),
+                    child: isUploading
+                        ? const Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              SizedBox(width: 18, height: 18, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)),
+                              SizedBox(width: 10),
+                              Text('Gönderi paylaşılıyor…', style: TextStyle(fontWeight: FontWeight.bold)),
+                            ],
+                          )
+                        : const Text('Keşfet\'te Paylaş 🚀', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                  ),
+                ],
+              ),
             ),
           );
         },
@@ -599,8 +700,9 @@ class _PostCard extends StatelessWidget {
   final String postId;
   final Map<String, dynamic> data;
 
-  void _showCommentsModal(BuildContext context, String postId, String postOwnerUid) {
+  void _showCommentsModal(BuildContext context, String postId) {
     final commentController = TextEditingController();
+    var sending = false;
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -626,6 +728,9 @@ class _PostCard extends StatelessWidget {
                       .orderBy('createdAt', descending: true)
                       .snapshots(),
                   builder: (context, snapshot) {
+                    if (snapshot.hasError) {
+                      return const Center(child: Text('Yorumlar yüklenemedi.'));
+                    }
                     if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
                     final docs = snapshot.data!.docs;
                     if (docs.isEmpty) return const Center(child: Text('Henüz yorum yok. İlk yorumu sen yaz!', style: TextStyle(color: ChatmiuTheme.muted)));
@@ -642,7 +747,6 @@ class _PostCard extends StatelessWidget {
                         final cUid = commentData['uid'] as String?;
                         final currentUid = FirebaseAuth.instance.currentUser?.uid;
                         final isMyComment = currentUid != null && currentUid == cUid;
-                        final isPostOwner = currentUid != null && currentUid == postOwnerUid;
 
                         return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
                           stream: cUid != null ? FirebaseFirestore.instance.collection('users').doc(cUid).snapshots() : null,
@@ -673,7 +777,7 @@ class _PostCard extends StatelessWidget {
                                         const SizedBox(height: 10),
                                         Text(authorName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
                                         const SizedBox(height: 16),
-                                        if (isMyComment || isPostOwner)
+                                        if (isMyComment)
                                           ListTile(
                                             leading: const Icon(Icons.delete_outline, color: Colors.red),
                                             title: const Text('Yorumu Sil', style: TextStyle(color: Colors.red)),
@@ -710,7 +814,7 @@ class _PostCard extends StatelessWidget {
                               ),
                               title: Text(authorName, style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
                               subtitle: Text(cText, style: const TextStyle(color: ChatmiuTheme.text, fontSize: 14)),
-                              trailing: (isMyComment || isPostOwner)
+                              trailing: isMyComment
                                   ? const Icon(Icons.more_vert, color: ChatmiuTheme.muted, size: 18)
                                   : null,
                             );
@@ -742,10 +846,11 @@ class _PostCard extends StatelessWidget {
                   IconButton(
                     onPressed: () async {
                       final text = commentController.text.trim();
-                      if (text.isEmpty) return;
+                      if (sending || text.isEmpty) return;
                       final user = FirebaseAuth.instance.currentUser;
                       if (user == null) return;
 
+                      sending = true;
                       try {
                         final userDoc = await FirebaseFirestore.instance.collection('users').doc(user.uid).get();
                         final uData = userDoc.data() ?? {};
@@ -767,11 +872,17 @@ class _PostCard extends StatelessWidget {
                           'text': text,
                           'createdAt': FieldValue.serverTimestamp(),
                         });
-                        commentController.clear();
-                      } catch (e) {
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('⚠️ Yorum eklenemedi: $e')));
+                        if (context.mounted && commentController.text.trim() == text) {
+                          commentController.clear();
                         }
+                      } catch (_) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Yorum eklenemedi. Tekrar deneyin.')),
+                          );
+                        }
+                      } finally {
+                        sending = false;
                       }
                     },
                     icon: const Icon(Icons.send, color: Color(0xFF942074)),
@@ -794,6 +905,10 @@ class _PostCard extends StatelessWidget {
     final isLiked = currentUid != null && likes.contains(currentUid);
     final text = data['text'] as String? ?? '';
     final imageUrl = data['imageUrl'] as String?;
+    final photo = data['imageBytes'];
+    final ImageProvider? postImage = photo is Blob
+        ? MemoryImage(photo.bytes)
+        : (imageUrl != null && imageUrl.isNotEmpty ? NetworkImage(imageUrl) : null);
     final fallbackAuthorName = data['authorName'] as String? ?? 'Kullanıcı';
     final fallbackAvatarUrl = data['authorAvatar'] as String?;
     final country = data['country'] as String? ?? 'TR';
@@ -824,27 +939,48 @@ class _PostCard extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    CircleAvatar(
-                      radius: 20,
-                      backgroundColor: ChatmiuTheme.accent,
-                      backgroundImage: avatarUrl != null && avatarUrl.startsWith('http')
-                          ? NetworkImage(avatarUrl)
-                          : null,
-                      child: avatarUrl == null || !avatarUrl.startsWith('http')
-                          ? Text(
-                              authorName.isNotEmpty ? authorName[0].toUpperCase() : 'U',
-                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-                            )
-                          : null,
-                    ),
-                    const SizedBox(width: 10),
                     Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(authorName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15)),
-                          Text(country, style: const TextStyle(color: ChatmiuTheme.muted, fontSize: 12)),
-                        ],
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: authorUid == null || authorUid.isEmpty
+                            ? null
+                            : () => Navigator.of(context).push<void>(
+                                  MaterialPageRoute(
+                                    builder: (_) => _PostAuthorProfile(
+                                      authorUid: authorUid,
+                                      authorName: authorName,
+                                      avatarUrl: avatarUrl,
+                                      country: country,
+                                    ),
+                                  ),
+                                ),
+                        child: Row(
+                          children: [
+                              CircleAvatar(
+                                radius: 20,
+                                backgroundColor: ChatmiuTheme.accent,
+                                backgroundImage: avatarUrl != null && avatarUrl.startsWith('http')
+                                    ? NetworkImage(avatarUrl)
+                                    : null,
+                                child: avatarUrl == null || !avatarUrl.startsWith('http')
+                                    ? Text(
+                                        authorName.isNotEmpty ? authorName[0].toUpperCase() : 'U',
+                                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                                      )
+                                    : null,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(authorName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15)),
+                                    Text(country, style: const TextStyle(color: ChatmiuTheme.muted, fontSize: 12)),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
                     ),
                     if (isMyPost)
@@ -884,16 +1020,18 @@ class _PostCard extends StatelessWidget {
                   const SizedBox(height: 10),
                   Text(text, style: const TextStyle(color: ChatmiuTheme.text, fontSize: 15)),
                 ],
-                if (imageUrl != null && imageUrl.isNotEmpty) ...[
+                if (postImage != null) ...[
                   const SizedBox(height: 10),
                   ClipRRect(
                     borderRadius: BorderRadius.circular(12),
-                    child: Image.network(
-                      imageUrl,
-                      fit: BoxFit.cover,
+                    child: Image(
+                      image: postImage,
+                      fit: BoxFit.contain,
                       width: double.infinity,
-                      height: 250,
-                      errorBuilder: (context, error, stackTrace) => const SizedBox.shrink(),
+                      height: 300,
+                      errorBuilder: (context, error, stackTrace) => const Center(
+                        child: Text('Fotoğraf görüntülenemedi.'),
+                      ),
                     ),
                   ),
                 ],
@@ -933,7 +1071,7 @@ class _PostCard extends StatelessWidget {
                       builder: (context, commentSnapshot) {
                         final commentCount = commentSnapshot.data?.docs.length ?? 0;
                         return TextButton.icon(
-                          onPressed: () => _showCommentsModal(context, postId, authorUid ?? ''),
+                          onPressed: () => _showCommentsModal(context, postId),
                           icon: const Icon(Icons.chat_bubble_outline, color: ChatmiuTheme.muted),
                           label: Text(
                             commentCount > 0 ? '$commentCount Yorum' : 'Yorum',

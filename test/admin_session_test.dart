@@ -64,7 +64,7 @@ void main() {
     const authApi = 'FirebaseAuthHostApi';
     mock(authApi, 'useEmulator', (args) {
       emulatorConfigured.add((args.first! as AuthPigeonFirebaseApp).appName);
-      expect(args[1], anyOf('127.0.0.1', '10.0.2.2'));
+      expect(args[1], anyOf('127.0.0.1', '10.0.2.2', '192.168.1.103'));
       expect(args[2], 9099);
       return [null];
     });

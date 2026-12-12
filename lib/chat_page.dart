@@ -234,10 +234,8 @@ class _MessagePageState extends State<MessagePage> {
         }
         return _page(
           _conversation(),
-          blockButton: DemoBlockButton(
-            blockList: blockList,
-            contact: widget.contact,
-            blocked: true,
+          onBlock: () => DemoBlockButton.save(
+            context, blockList, widget.contact, blocked: true,
           ),
         );
       },
@@ -565,7 +563,7 @@ class _MessagePageState extends State<MessagePage> {
     });
   }
 
-  Widget _page(Widget body, {Widget? blockButton}) {
+  Widget _page(Widget body, {VoidCallback? onBlock}) {
     return Scaffold(
       backgroundColor: ChatmiuTheme.background,
       appBar: AppBar(
@@ -626,7 +624,7 @@ class _MessagePageState extends State<MessagePage> {
                   children: [
                     Icon(Icons.person_outline, size: 20),
                     SizedBox(width: 12),
-                    Text('Profili Görüntüle'),
+                    Flexible(child: Text('Profili Görüntüle')),
                   ],
                 ),
                 onTap: () {
@@ -643,16 +641,18 @@ class _MessagePageState extends State<MessagePage> {
               ),
               PopupMenuItem(
                 value: 'report',
-                child: DemoReportButton(
+                onTap: () => DemoReportButton.showReport(
+                  context,
                   contact: widget.contact,
                   reportStore: widget.reportStore,
-                  iconOnly: false,
                 ),
+                child: const Text('Raporla'),
               ),
-              if (blockButton != null)
+              if (onBlock != null)
                 PopupMenuItem(
                   value: 'block',
-                  child: blockButton,
+                  onTap: onBlock,
+                  child: const Text('Engelle'),
                 ),
             ],
           ),

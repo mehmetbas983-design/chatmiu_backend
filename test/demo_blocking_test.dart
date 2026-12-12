@@ -57,7 +57,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Profili Aç'));
+    await tester.tap(find.byTooltip('Diğer Seçenekler'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Profili Görüntüle'));
     await tester.pumpAndSettle();
     expect(find.text('Örnek profil'), findsOneWidget);
     await tester.tap(find.widgetWithText(OutlinedButton, 'Engelle'));
@@ -103,7 +105,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Örnek mesaj'), findsOneWidget);
 
-    await tester.tap(find.widgetWithText(OutlinedButton, 'Engelle'));
+    await tester.tap(find.byTooltip('Diğer Seçenekler'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Engelle'));
     await tester.pumpAndSettle();
     expect(find.text('Bu kullanıcıya mesaj gönderemezsiniz.'), findsOneWidget);
     expect(find.byType(TextField), findsNothing);

@@ -1,0 +1,28 @@
+diff --git a/tools/chatmiu-media/match_http.mjs b/tools/chatmiu-media/match_http.mjs
+--- a/tools/chatmiu-media/match_http.mjs
++++ b/tools/chatmiu-media/match_http.mjs
+@@ -124,1 +124,1 @@
+-      stage = 'match';
++      stage = 'match-media-evidence';
+@@ -127,1 +127,2 @@
+-      return send(200, await match(db, token.uid, body.action, body.message, Date.now(), body.country,
++      stage = 'match-transaction';
++      return send(200, await match(db, token.uid, body.action, body.message, Date.now(), body.country,
+@@ -129,3 +130,14 @@
+-    } catch {
+-      const requestId = randomUUID();
+-      console.error(JSON.stringify({ event: 'match-request-failed', requestId, stage }));
++    } catch (error) {
++      const requestId = randomUUID();
++      const errorCode = String(error?.code ?? error?.name ?? 'unknown');
++      const message = typeof error?.message === 'string' ? error.message : '';
++      const category = /reads.*before.*writes|read after write/i.test(message) ? 'transaction-order'
++        : /index/i.test(message) ? 'index'
++        : /permission|denied/i.test(message) ? 'permission'
++        : /undefined|unsupported field value/i.test(message) ? 'field-value'
++        : /quota|exhausted/i.test(message) ? 'quota' : 'other';
++      const location = error?.stack?.match(/(?:match_http|match_video|match)\.mjs:\d+:\d+/)?.[0];
++      console.error(JSON.stringify({
++        event: 'match-request-failed', requestId, stage, category, location,
++        code: /^[A-Za-z0-9_-]{1,48}$/.test(errorCode) ? errorCode : 'unknown',
++      }));

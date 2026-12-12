@@ -54,7 +54,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('Raporla'));
+    await tester.tap(find.byTooltip('Diğer Seçenekler'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Raporla'));
     await tester.pumpAndSettle();
     final send = find.widgetWithText(FilledButton, 'Gönder');
     expect(tester.widget<FilledButton>(send).onPressed, isNull);
@@ -69,7 +71,9 @@ void main() {
     expect(store.reports[DemoContact.deniz],
         (DemoReportReason.harassment, 'Örnek açıklama'));
 
-    await tester.tap(find.byTooltip('Profili Aç'));
+    await tester.tap(find.byTooltip('Diğer Seçenekler'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Profili Görüntüle'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(OutlinedButton, 'Raporla'));
     await tester.pumpAndSettle();

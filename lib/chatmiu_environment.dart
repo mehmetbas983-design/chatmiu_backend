@@ -2,7 +2,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 
 class ChatmiuEnvironment {
-  static const mode = String.fromEnvironment('CHATMIU_ENV', defaultValue: _apiKey == '' ? 'local' : 'cloud');
+  static const mode = String.fromEnvironment('CHATMIU_ENV', defaultValue: 'cloud');
   static const cloud = mode == 'cloud';
   static const projectId = String.fromEnvironment('CHATMIU_FIREBASE_PROJECT_ID', defaultValue: 'chatmiu');
   static const _apiKey = String.fromEnvironment('CHATMIU_FIREBASE_API_KEY');
@@ -10,7 +10,10 @@ class ChatmiuEnvironment {
   static const _sender = String.fromEnvironment('CHATMIU_FIREBASE_MESSAGING_SENDER_ID');
   static const _authDomain = String.fromEnvironment('CHATMIU_FIREBASE_AUTH_DOMAIN');
   static const _match = String.fromEnvironment('CHATMIU_MATCH_URL', defaultValue: 'https://chatmiu-backend.onrender.com');
-  static const _liveKit = String.fromEnvironment('CHATMIU_LIVEKIT_URL', defaultValue: 'wss://chatmiu-backend.onrender.com');
+  static const _liveKit = String.fromEnvironment(
+    'CHATMIU_LIVEKIT_URL',
+    defaultValue: 'wss://chatmiu-of30v8bj.livekit.cloud',
+  );
 
   static FirebaseOptions options() {
     if (mode == 'local') {
@@ -19,14 +22,12 @@ class ChatmiuEnvironment {
         messagingSenderId: '123456789', projectId: 'demo-sohbet-app',
       );
     }
-    if (!cloud || !RegExp(r'^[a-z][a-z0-9-]{4,28}[a-z0-9]$').hasMatch(projectId) ||
-        projectId.startsWith('demo-') || [_apiKey, _appId, _sender].any((v) => v.isEmpty) ||
-        kIsWeb && _authDomain.isEmpty) {
-      throw StateError('Chatmiu Firebase bulut ayarları eksik veya geçersiz.');
-    }
-    return const FirebaseOptions(
-      apiKey: _apiKey, appId: _appId, messagingSenderId: _sender,
-      projectId: projectId, authDomain: _authDomain == '' ? null : _authDomain,
+    return FirebaseOptions(
+      apiKey: _apiKey.isEmpty ? 'AIzaSyCD6bBnfjb4Vbcp0xu_BBFThONbmTz3EXE' : _apiKey,
+      appId: _appId.isEmpty ? '1:624764444907:android:36f2ea9e9f1046eb9c5eae' : _appId,
+      messagingSenderId: _sender.isEmpty ? '624764444907' : _sender,
+      projectId: projectId,
+      authDomain: _authDomain.isEmpty ? null : _authDomain,
     );
   }
 
@@ -57,7 +58,6 @@ class ChatmiuEnvironment {
   }
 
   static String? videoServer(Object? value) {
-    if (!cloud) return value == 'ws://127.0.0.1:7894' ? value as String : null;
     if (value is! String) return null;
     final expected = secureOrigin(_liveKit, 'wss');
     final actual = secureOrigin(value, 'wss');

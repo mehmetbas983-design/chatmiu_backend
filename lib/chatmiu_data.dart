@@ -14,6 +14,35 @@ class ChatmiuData {
     return user == null ? null : ChatmiuData(FirebaseFirestore.instance, user.uid);
   }
 
+  static Future<void> announceRoomJoin({
+    required DocumentReference<Map<String, dynamic>> entry,
+    required String uid,
+    required bool live,
+  }) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user?.uid != uid) return;
+    Map<String, dynamic>? profile;
+    try {
+      profile = (await entry.firestore.collection('users').doc(uid).get()).data();
+    } on FirebaseException {
+      // A display name from the signed-in account can also identify the join.
+    }
+    if (FirebaseAuth.instance.currentUser?.uid != uid) return;
+    final names = [profile?['username'], profile?['name'], profile?['displayName'], user?.displayName];
+    final name = names.whereType<String>().map((value) => value.trim())
+        .firstWhere((value) => value.isNotEmpty, orElse: () => 'Katılımcı');
+    await entry.firestore.runTransaction((transaction) async {
+      if ((await transaction.get(entry)).exists) return;
+      transaction.set(entry, {
+        (live ? 'authorUid' : 'uid'): uid,
+        'authorName': name,
+        'kind': 'join',
+        'text': live ? 'canlı yayına katıldı' : 'odaya katıldı',
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    });
+  }
+
   Query<Map<String, dynamic>> get live =>
       firestore.collection('chatmiuLive').orderBy('startedAt', descending: true);
 

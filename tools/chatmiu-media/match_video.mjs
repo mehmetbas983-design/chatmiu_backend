@@ -128,13 +128,15 @@ export function videoService(db, key, secret, {
 
   async function evidence(uid) {
     const current = await session(uid);
-    if (!current || !open(current.state)) return {};
-    const {mediaRoom:room,members} = current.state;
+    if (!current || !current.state || !open(current.state)) return {};
+    const room = current.state.mediaRoom;
+    const members = Array.isArray(current.state.members) ? current.state.members : [];
+    if (!room) return {};
     const observedAt = Date.now();
     try {
       const participants = await rtc.listParticipants(room);
       return {room, observedAt, connected: members.every(member =>
-        participants.some(peer => peer.identity === member && peer.state === 2))};
+        Array.isArray(participants) && participants.some(peer => peer?.identity === member && peer?.state === 2))};
     } catch {
       return {room, observedAt, connected:false};
     }
@@ -144,7 +146,7 @@ export function videoService(db, key, secret, {
     if (!['spam','harassment','inappropriateContent','fakeProfile','other'].includes(reason) ||
         typeof description !== 'string' || [...description].length > 500) return null;
     const current = await session(uid);
-    if (!current || !current.state.members.some(member => member !== uid)) return null;
+    if (!current || !current.state || !Array.isArray(current.state.members) || !current.state.members.some(member => member !== uid)) return null;
     const peer = current.state.members.find(member => member !== uid);
     const ref = db.doc(`chatmiuVideoReports/${current.ref.id}_${uid}`);
     return db.runTransaction(async tx => {
@@ -157,8 +159,9 @@ export function videoService(db, key, secret, {
 
   async function block(uid) {
     const current = await session(uid);
-    if (!current) return false;
+    if (!current || !current.state || !Array.isArray(current.state.members)) return false;
     const peer = current.state.members.find(member => member !== uid);
+    if (!peer) return false;
     const [own, member] = await db.getAll(db.doc(`demoChatMembers/${uid}`),db.doc(`demoChatMembers/${peer}`));
     const label = member.get('label');
     if (!own.exists || typeof label !== 'string') return false;
@@ -206,5 +209,5 @@ export function videoService(db, key, secret, {
     });
   }, 1000).unref();
 
-  return {token,voiceRoomToken,moderateVoiceRoom,report,block,sweep};
+  return {token,voiceRoomToken,moderateVoiceRoom,evidence,report,block,sweep};
 }

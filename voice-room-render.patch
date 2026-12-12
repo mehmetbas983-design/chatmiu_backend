@@ -1,0 +1,51 @@
+diff --git a/tools/chatmiu-media/match_http.mjs b/tools/chatmiu-media/match_http.mjs
+--- a/tools/chatmiu-media/match_http.mjs
++++ b/tools/chatmiu-media/match_http.mjs
+@@ -31,1 +31,1 @@
+-    if (request.method !== 'POST' || !['/match', '/chat-open', '/gender-correction', '/test-purchase', '/video-token', '/video-report', '/video-block', '/account-deletion-request'].includes(request.url)) return send(404);
++    if (request.method !== 'POST' || !['/match', '/chat-open', '/gender-correction', '/test-purchase', '/video-token', '/video-report', '/video-block', '/account-deletion-request', '/voice-room-token'].includes(request.url)) return send(404);
+@@ -95,1 +95,5 @@
+-      if (request.url === '/chat-open') {
++      if (request.url === '/voice-room-token') {
++        const grant = await video?.voiceRoomToken(token.uid, body.roomId);
++        return grant ? send(200, grant) : send(403, {error: 'voice-room-not-authorized'});
++      }
++      if (request.url === '/chat-open') {
+diff --git a/tools/chatmiu-media/match_video.mjs b/tools/chatmiu-media/match_video.mjs
+--- a/tools/chatmiu-media/match_video.mjs
++++ b/tools/chatmiu-media/match_video.mjs
+@@ -53,1 +53,30 @@
+-  async function evidence(uid) {
++  async function voiceRoomToken(uid, id) {
++    if (testPair || typeof id !== 'string' || !/^[A-Za-z0-9]{20}$/.test(id)) return null;
++    const listing = await db.doc(`chatmiuVoiceRooms/${id}`).get();
++    const host = listing.get('hostUid');
++    if (typeof host !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(host)) return null;
++
++    const checks = [db.doc(`accountModeration/${uid}`)];
++    if (host !== uid) {
++      checks.push(
++        db.doc(`accountModeration/${host}`),
++        db.doc(`demoChatBlocks/${host}/peers/${uid}`),
++        db.doc(`demoChatBlocks/${uid}/peers/${host}`),
++      );
++    }
++    const [memberModeration, hostModeration, ...blocks] = await db.getAll(...checks);
++    if (memberModeration.get('suspended') === true ||
++        hostModeration?.get('suspended') === true || blocks.some(doc => doc.exists)) return null;
++
++    const seats = listing.get('seats');
++    const canSpeak = Array.isArray(seats) && seats.slice(0, 8).some(seat => seat?.uid === uid);
++    const room = `chatmiu-voice-${id}`;
++    const access = new AccessToken(activeKey, activeSecret, {identity: uid, ttl: '5m'});
++    access.addGrant({
++      roomJoin: true, room, canPublish: canSpeak, canSubscribe: true, canPublishData: false,
++      canPublishSources: canSpeak ? [TrackSource.MICROPHONE] : [],
++    });
++    return {room, url: signal, token: await access.toJwt(), canSpeak};
++  }
++
++  async function evidence(uid) {
+@@ -133,1 +162,1 @@
+-  return {token,evidence,report,block,sweep};
++  return {token,voiceRoomToken,report,block,sweep};

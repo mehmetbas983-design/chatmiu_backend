@@ -16,7 +16,8 @@
     <application
         android:label="Chatmiu"
         android:name="${applicationName}"
-        android:icon="@mipmap/chatmiu_launcher">
+        android:icon="@mipmap/chatmiu_launcher"
+        android:usesCleartextTraffic="true">
         <!-- Cloud builds initialize Firebase when Android starts the process for push. -->
         <provider
             android:name="com.google.firebase.provider.FirebaseInitProvider"

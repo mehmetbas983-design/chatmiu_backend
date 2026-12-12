@@ -20,7 +20,9 @@ const _packages = [
 ];
 
 class CoinPurchasePage extends StatefulWidget {
-  const CoinPurchasePage({super.key});
+  const CoinPurchasePage({super.key, this.matchDeadline});
+
+  final int? matchDeadline;
 
   @override
   State<CoinPurchasePage> createState() => _CoinPurchasePageState();
@@ -28,6 +30,14 @@ class CoinPurchasePage extends StatefulWidget {
 
 class _CoinPurchasePageState extends State<CoinPurchasePage> {
   final _pending = <int, String>{};
+  late final _countdown = Stream<int>.periodic(
+    const Duration(milliseconds: 250),
+    (_) => _remainingMatchSeconds,
+  ).distinct();
+
+  int get _remainingMatchSeconds =>
+      (((widget.matchDeadline ?? 0) - DateTime.now().millisecondsSinceEpoch) / 1000)
+          .ceil().clamp(0, 10);
   bool _busy = false;
 
   @override
@@ -141,6 +151,23 @@ class _CoinPurchasePageState extends State<CoinPurchasePage> {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(24, 32, 24, 24),
             children: [
+              if (widget.matchDeadline != null)
+                StreamBuilder<int>(
+                  stream: _countdown,
+                  initialData: _remainingMatchSeconds,
+                  builder: (context, snapshot) {
+                    final seconds = snapshot.data ?? 0;
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 16),
+                      child: Text(
+                        seconds > 0
+                            ? 'Görüşmeye devam etmek için $seconds saniye içinde jeton yükleyin.'
+                            : 'Görüşmeye devam etmek için verilen süre doldu.',
+                        textAlign: TextAlign.center,
+                      ),
+                    );
+                  },
+                ),
               const ChatmiuCoinIcon(size: 52),
               const SizedBox(height: 16),
               const Text('Coin paketleri', textAlign: TextAlign.center,

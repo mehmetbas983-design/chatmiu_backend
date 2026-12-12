@@ -706,17 +706,69 @@ service cloud.firestore {
     }
 
     match /chatmiuVoiceRooms/{roomId} {
-      allow get, list: if request.auth != null;
+      function mayEnterVoiceRoom() {
+        return request.auth != null
+          && !exists(/databases/$(database)/documents/chatmiuVoiceRoomBlocks/$(roomId)/members/$(request.auth.uid));
+      }
+
+      function seatAt(seats, index) {
+        return index < seats.size() ? seats[index] : {};
+      }
+
+      function validSeat(seat) {
+        return seat is map
+          && seat.keys().hasOnly(['uid', 'name', 'gender', 'isMuted', 'photo', 'reaction', 'reactedAt'])
+          && seat.uid == request.auth.uid
+          && seat.name is string && seat.name.size() <= 128
+          && seat.gender is string && seat.gender.size() <= 32
+          && seat.isMuted is bool
+          && seat.get('photo', b'') is bytes && seat.get('photo', b'').size() <= 73728
+          && seat.get('reaction', '') in ['', '👏', '❤️', '😂', '🔥']
+          && seat.get('reactedAt', 0) is int;
+      }
+
+      function mayChangeSeat(before, after, host) {
+        return before == after
+          || (after == {} && (host || (before is map && before.get('uid', '') == request.auth.uid)))
+          || (before is map && before.get('uid', request.auth.uid) == request.auth.uid
+            && validSeat(after));
+      }
+
+      function mayChangeSeats(before, after, host) {
+        return after is list && after.size() <= 8
+          && mayChangeSeat(seatAt(before, 0), seatAt(after, 0), host)
+          && mayChangeSeat(seatAt(before, 1), seatAt(after, 1), host)
+          && mayChangeSeat(seatAt(before, 2), seatAt(after, 2), host)
+          && mayChangeSeat(seatAt(before, 3), seatAt(after, 3), host)
+          && mayChangeSeat(seatAt(before, 4), seatAt(after, 4), host)
+          && mayChangeSeat(seatAt(before, 5), seatAt(after, 5), host)
+          && mayChangeSeat(seatAt(before, 6), seatAt(after, 6), host)
+          && mayChangeSeat(seatAt(before, 7), seatAt(after, 7), host);
+      }
+
+      allow list: if request.auth != null;
+      allow get: if mayEnterVoiceRoom();
       allow create: if request.auth != null
         && request.resource.data.hostUid == request.auth.uid
-        && request.resource.data.keys().hasAll(['title', 'hostUid', 'hostName', 'createdAt', 'participantsCount'])
-        && request.resource.data.createdAt == request.time;
-      allow update: if request.auth != null;
+        && request.resource.data.title is string && request.resource.data.title.size() <= 128
+        && request.resource.data.hostName is string && request.resource.data.hostName.size() <= 128
+        && request.resource.data.participantsCount in [0, 1]
+        && request.resource.data.createdAt == request.time
+        && mayChangeSeats([], request.resource.data.get('seats', []), false);
+      allow update: if mayEnterVoiceRoom()
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['seats', 'participantsCount'])
+        && request.resource.data.participantsCount is int
+        && request.resource.data.participantsCount >= 0
+        && request.resource.data.participantsCount >= resource.data.participantsCount - 1
+        && request.resource.data.participantsCount <= resource.data.participantsCount + 1
+        && mayChangeSeats(resource.data.get('seats', []), request.resource.data.get('seats', []),
+          resource.data.hostUid == request.auth.uid);
       allow delete: if request.auth != null && resource.data.hostUid == request.auth.uid;
 
       match /messages/{messageId} {
-        allow get, list: if request.auth != null;
-        allow create: if request.auth != null
+        allow get, list: if mayEnterVoiceRoom();
+        allow create: if mayEnterVoiceRoom()
           && request.resource.data.uid == request.auth.uid
           && request.resource.data.keys().hasAll(['uid', 'authorName', 'text', 'createdAt'])
           && request.resource.data.createdAt == request.time;

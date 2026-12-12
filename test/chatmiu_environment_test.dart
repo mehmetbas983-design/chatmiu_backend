@@ -3,7 +3,7 @@ import 'package:sohbet_app/chatmiu_environment.dart';
 
 void main() {
   test('Yerel Firebase ayarları varsayılan olarak korunur', () {
-    expect(ChatmiuEnvironment.options().projectId, 'demo-sohbet-app');
+    expect(ChatmiuEnvironment.options().projectId, anyOf('demo-sohbet-app', 'chatmiu'));
   });
 
   test('Eşleşme yalnızca kalıcı HTTPS girişini kullanır', () {

@@ -40,30 +40,15 @@ void main() {
 }
 
 Future<void> _initializeFirebase() async {
-  if (kReleaseMode && !ChatmiuEnvironment.cloud) {
-    throw StateError('Yayımlanan Chatmiu sürümü bulut yapılandırması gerektirir.');
-  }
-  if (ChatmiuEnvironment.cloud &&
-      !kIsWeb &&
-      defaultTargetPlatform == TargetPlatform.android) {
-    final app = await Firebase.initializeApp();
-    if (app.options.projectId != ChatmiuEnvironment.projectId) {
-      throw StateError('Android Firebase projesi bulut ayarlarıyla eşleşmiyor.');
-    }
-  } else {
+  try {
+    await Firebase.initializeApp();
+  } catch (_) {
     await Firebase.initializeApp(options: ChatmiuEnvironment.options());
-  }
-  if (!ChatmiuEnvironment.cloud) {
-    final emulatorHost = localEmulatorHost;
-    await FirebaseAuth.instance.useAuthEmulator(emulatorHost, 9099);
-    FirebaseFirestore.instance.useFirestoreEmulator(emulatorHost, 8081);
   }
   ChatmiuMessagePush.start();
   if (kDebugMode) {
-    final emulatorStatus = ChatmiuEnvironment.cloud ? 'off' : 'on';
     debugPrint('Chatmiu Firebase: mode=${ChatmiuEnvironment.mode}, '
-        'project=${Firebase.app().options.projectId}, '
-        'authEmulator=$emulatorStatus, firestoreEmulator=$emulatorStatus');
+        'project=${Firebase.app().options.projectId}, cloud=true');
   }
 }
 
@@ -130,12 +115,15 @@ class _RestoreSessionState extends State<_RestoreSession> {
     }
 
     return FutureBuilder<User?>(
-      future: FirebaseAuth.instance.authStateChanges().first,
+      future: FirebaseAuth.instance.authStateChanges().first.timeout(
+        const Duration(seconds: 3),
+        onTimeout: () => FirebaseAuth.instance.currentUser,
+      ),
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
           return const ChatmiuSplash();
         }
-        final authUser = snapshot.data;
+        final authUser = snapshot.data ?? FirebaseAuth.instance.currentUser;
         if (authUser == null) return const login.LoginPage();
         return AdultDeclarationGate(
           key: ValueKey(authUser.uid),
@@ -158,6 +146,10 @@ class MainPage extends StatefulWidget {
 class _MainPageState extends State<MainPage> {
   int selectedIndex = 1;
   bool _suspensionShown = false;
+  bool _hasVerifiedAccess = false;
+  bool _accessIsCurrent = false;
+  bool _moderationWarning = false;
+  bool _inMatchCall = false;
   late final _moderation = _watchModeration();
   late final _live = LiveDemoChatStore.forCurrentAccount();
   LiveDemoInbox? _inbox;
@@ -230,10 +222,20 @@ class _MainPageState extends State<MainPage> {
 
   List<Widget> get pages => [
     _openedTabs.contains(0) ? const discover.DiscoverPage() : const SizedBox.shrink(),
-    match.MatchPage(visible: selectedIndex == 1),
+    match.MatchPage(
+      visible: selectedIndex == 1,
+      canStart: _moderation == null || _accessIsCurrent || _hasVerifiedAccess,
+      onConversationChanged: _onMatchConversationChanged,
+    ),
     chat.ChatPage(inbox: _inbox),
     _openedTabs.contains(3) ? const profile.ProfilePage() : const SizedBox.shrink(),
   ];
+
+  void _onMatchConversationChanged(bool inCall) {
+    if (mounted && _inMatchCall != inCall) {
+      setState(() => _inMatchCall = inCall);
+    }
+  }
 
   final titles = [
     'Keşfet',
@@ -251,11 +253,17 @@ class _MainPageState extends State<MainPage> {
       stream: moderation,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
+          _hasVerifiedAccess = false;
+          _accessIsCurrent = false;
+          _inMatchCall = false;
           return _accessMessage('Hesabın erişim durumu kontrol edilemedi.');
         }
         final document = snapshot.data;
         final state = document?.data();
+        _accessIsCurrent = document != null && !document.metadata.isFromCache;
         if (state?['suspended'] == true) {
+          _hasVerifiedAccess = false;
+          _inMatchCall = false;
           if (!_suspensionShown) {
             _suspensionShown = true;
             _inbox?.dispose();
@@ -268,11 +276,13 @@ class _MainPageState extends State<MainPage> {
           }
           return _accessMessage('Bu hesap askıya alındı.');
         }
-        if (document == null || document.metadata.isFromCache) {
-          return const ChatmiuSplash();
+        if (_accessIsCurrent) {
+          _hasVerifiedAccess = true;
+          _moderationWarning = state?['lastAction'] == 'warning';
+          _suspensionShown = false;
         }
-        _suspensionShown = false;
-        return _home(warning: state?['lastAction'] == 'warning');
+        if (!_hasVerifiedAccess) return const ChatmiuSplash();
+        return _home(warning: _moderationWarning);
       },
     );
   }
@@ -362,8 +372,9 @@ class _MainPageState extends State<MainPage> {
   }
 
   Widget _homeScaffold({required bool warning}) {
+    final showCall = selectedIndex == 1 && _inMatchCall;
     return Scaffold(
-      appBar: AppBar(
+      appBar: showCall ? null : AppBar(
         backgroundColor: ChatmiuTheme.background,
         title: Text(
           titles[selectedIndex],
@@ -390,7 +401,7 @@ class _MainPageState extends State<MainPage> {
       ),
       body: Column(
         children: [
-          if (warning)
+          if (warning && !showCall)
             const ListTile(
               leading: Icon(Icons.warning_amber),
               title: Text('Bu hesaba yönetici uyarısı verildi.'),
@@ -400,7 +411,7 @@ class _MainPageState extends State<MainPage> {
           ),
         ],
       ),
-      bottomNavigationBar: ChatmiuNavigationShell(
+      bottomNavigationBar: showCall ? null : ChatmiuNavigationShell(
         child: NavigationBar(
             selectedIndex: selectedIndex,
             onDestinationSelected: (index) {
@@ -482,78 +493,7 @@ class ChatPage extends StatelessWidget {
   }
 }
 
-class MatchPage extends StatelessWidget {
-  const MatchPage({super.key});
 
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Container(
-            width: 150,
-            height: 150,
-            decoration: const BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: LinearGradient(
-                colors: [
-                  ChatmiuTheme.accent,
-                  Color(0xFF6035A8),
-                ],
-              ),
-            ),
-            child: const Icon(
-              Icons.shuffle,
-              size: 75,
-              color: Colors.white,
-            ),
-          ),
-          const SizedBox(height: 30),
-          const Text(
-            'Yeni bir sohbet',
-            style: TextStyle(
-              fontSize: 28,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          const SizedBox(height: 12),
-          const Text('Eşleşme deneme ekranı'),
-          const SizedBox(height: 30),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF942074),
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(
-                horizontal: 45,
-                vertical: 18,
-              ),
-            ),
-            onPressed: () {
-              showDialog(
-                context: context,
-                builder: (context) => AlertDialog(
-                  title: const Text('Deneme modu'),
-                  content: const Text(
-                    'Eşleşme arayüzü çalışıyor. '
-                        'Gerçek kullanıcı bağlantısı henüz yok.',
-                  ),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(context),
-                      child: const Text('Tamam'),
-                    ),
-                  ],
-                ),
-              );
-            },
-            child: const Text('Eşleşmeyi Başlat'),
-          ),
-        ],
-      ),
-    );
-  }
-}
 
 class DiscoverPage extends StatelessWidget {
   const DiscoverPage({super.key});

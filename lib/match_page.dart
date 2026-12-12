@@ -17,10 +17,18 @@ import 'coin_purchase_page.dart';
 import 'match_countries.dart';
 
 class MatchPage extends StatefulWidget {
-  const MatchPage({super.key, this.visible = true, this.previewBalance});
+  const MatchPage({
+    super.key,
+    this.visible = true,
+    this.canStart = true,
+    this.previewBalance,
+    this.onConversationChanged,
+  });
 
   final bool visible;
+  final bool canStart;
   final int? previewBalance;
+  final ValueChanged<bool>? onConversationChanged;
 
   @override
   State<MatchPage> createState() => _MatchPageState();
@@ -31,21 +39,77 @@ class _MatchPageState extends State<MatchPage> {
   int get _entryFee => _country == 'TR' || _country == 'GLOBAL' ? 5 : 10;
   late final _data = widget.previewBalance == null ? ChatmiuData.current() : null;
   late final _wallet = _data?.wallet();
+  late final _profile = _data?.firestore
+      .collection('users').doc(_data.uid).snapshots();
   Timer? _timer;
   Map<String, dynamic> _session = const {};
   String get _state => _session['state'] as String? ?? 'idle';
+  bool get _isConversation => _state != 'closed' &&
+      (_state == 'active' || _state == 'paused' || _session['mediaRoom'] is String);
   bool _requestInFlight = false;
   String? _error;
   int _generation = 0;
 
-  void _openPurchase() {
-    Navigator.of(context).push<void>(MaterialPageRoute(
-      builder: (_) => const CoinPurchasePage(),
-    ));
+  int? _shownTopUpDeadline;
+  bool _purchaseOpen = false;
+
+  void _openPurchase() => unawaited(_showPurchase());
+
+  Future<void> _showPurchase({int? deadline}) async {
+    if (_purchaseOpen) return;
+    _purchaseOpen = true;
+    try {
+      await Navigator.of(context).push<void>(MaterialPageRoute(
+        builder: (_) => CoinPurchasePage(matchDeadline: deadline),
+      ));
+    } finally {
+      _purchaseOpen = false;
+    }
+  }
+
+  Future<void> _showGenderDialog() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return;
+    final selected = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: const Color(0xFF2A1B35),
+        title: const Text('Cinsiyet Seçimi', style: TextStyle(color: Colors.white)),
+        content: const Text(
+          'Eşleşmeye başlamak için cinsiyetinizi belirtmeniz gerekmektedir.',
+          style: TextStyle(color: Colors.white70),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Vazgeç', style: TextStyle(color: Colors.white60)),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop('male'),
+            child: const Text('Erkek'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop('female'),
+            child: const Text('Kadın'),
+          ),
+        ],
+      ),
+    );
+    if (selected != null && mounted) {
+      await FirebaseFirestore.instance.collection('users').doc(uid).set({
+        'declaredGender': selected,
+      }, SetOptions(merge: true));
+      if (mounted) unawaited(_start());
+    }
   }
 
   Future<void> _start() async {
+    if (!widget.canStart) return;
+    if (mounted) setState(() => _error = null);
     await _update('join');
+    if (mounted && _state == 'closed' && _error == null) {
+      await _update('join');
+    }
     if (!mounted || !['waiting', 'connecting', 'active', 'paused', 'reconnecting'].contains(_state)) return;
     _timer?.cancel();
     _timer = Timer.periodic(const Duration(milliseconds: 500), (_) {
@@ -57,18 +121,31 @@ class _MatchPageState extends State<MatchPage> {
   Future<void> _update(String action) async {
     if (_requestInFlight) return;
     final generation = _generation;
-    setState(() => _requestInFlight = true);
+    setState(() {
+      _requestInFlight = true;
+      if (action == 'join') _error = null;
+    });
     try {
       final result = await MatchService.request('/match', {
         'action': action,
         if (action == 'join') ...{'country': _country, 'mode': 'video'},
       });
       if (!mounted || generation != _generation) return;
+      final wasInConversation = _isConversation;
       setState(() {
         _session = result;
         _error = result['reason'] == 'insufficient-coins'
-            ? 'Jeton tahsil edilemediği için görüşme sonlandırıldı.' : null;
+            ? 'Süresinde jeton yüklenmediği için görüşme kapandı.' : null;
       });
+      if (wasInConversation != _isConversation) {
+        widget.onConversationChanged?.call(_isConversation);
+      }
+      final deadline = result['pauseUntil'];
+      if (_state == 'paused' && result['needsCoins'] == true &&
+          deadline is int && _shownTopUpDeadline != deadline) {
+        _shownTopUpDeadline = deadline;
+        unawaited(_showPurchase(deadline: deadline));
+      }
       if (_state == 'closed') {
         _timer?.cancel();
         _timer = null;
@@ -80,12 +157,12 @@ class _MatchPageState extends State<MatchPage> {
           _timer?.cancel();
           _timer = null;
         }
-        if (error.message.contains('jeton') || error.message.contains('yeterli')) {
-          showDialog<void>(
+        if (error.code == 'insufficient-coins') {
+          await showDialog<void>(
             context: context,
             builder: (context) => AlertDialog(
               backgroundColor: const Color(0xFF2A1B35),
-              title: const Text('Yetersiz Jeton', style: TextStyle(color: Colors.white)),
+              title: const Text('Jeton bakiyeniz yetersiz', style: TextStyle(color: Colors.white)),
               content: Text(error.message, style: const TextStyle(color: Colors.white70)),
               actions: [
                 TextButton(
@@ -102,6 +179,8 @@ class _MatchPageState extends State<MatchPage> {
               ],
             ),
           );
+        } else if (error.code == 'gender-required') {
+          await _showGenderDialog();
         }
       }
     } catch (_) {
@@ -115,7 +194,8 @@ class _MatchPageState extends State<MatchPage> {
     }
   }
 
-  void _leave() {
+  void _leave({bool notifyParent = true}) {
+    final wasInConversation = _isConversation;
     _generation++;
     _timer?.cancel();
     _timer = null;
@@ -124,6 +204,9 @@ class _MatchPageState extends State<MatchPage> {
       _session = const {};
       _error = null;
     });
+    if (notifyParent && wasInConversation) {
+      widget.onConversationChanged?.call(false);
+    }
   }
 
   Future<void> _closeSession() async {
@@ -139,7 +222,7 @@ class _MatchPageState extends State<MatchPage> {
     super.didUpdateWidget(oldWidget);
     if (!widget.visible && oldWidget.visible &&
         (_requestInFlight || ['waiting', 'connecting', 'active', 'paused', 'reconnecting'].contains(_state))) {
-      _leave();
+      _leave(notifyParent: false);
     }
   }
 
@@ -154,7 +237,18 @@ class _MatchPageState extends State<MatchPage> {
 
   @override
   Widget build(BuildContext context) {
-    final isConversation = _state == 'active' || _state == 'paused' || _session['mediaRoom'] is String;
+    if (_isConversation) {
+      return PopScope(
+        canPop: !widget.visible,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop && widget.visible) _leave();
+        },
+        child: ColoredBox(
+          color: const Color(0xFF101015),
+          child: SafeArea(child: _conversation()),
+        ),
+      );
+    }
     return DecoratedBox(
       decoration: const BoxDecoration(
         gradient: LinearGradient(
@@ -181,10 +275,7 @@ class _MatchPageState extends State<MatchPage> {
                   ],
                 ),
                 Expanded(
-                  child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 240),
-                    child: isConversation ? _conversation() : _landing(),
-                  ),
+                  child: _landing(),
                 ),
                 Align(alignment: Alignment.bottomRight, child: _ratePanel()),
               ],
@@ -382,9 +473,41 @@ class _MatchPageState extends State<MatchPage> {
             _RoundMatchButton(
               animate: widget.visible,
               searching: searching,
-              onPressed: waiting ? _leave : _requestInFlight ? null : _start,
+              onPressed: waiting
+                  ? _leave
+                  : (widget.canStart && !_requestInFlight ? _start : null),
               text: waiting ? 'İptal Et' : searching ? 'Aranıyor…' : 'Eşleşmeyi Başlat',
             ),
+            if (!searching && ChatmiuEnvironment.cloud && _profile != null)
+              StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+                stream: _profile,
+                builder: (context, snapshot) {
+                  if (snapshot.hasError ||
+                      snapshot.data?.data()?['declaredGender'] != 'female') {
+                    return const SizedBox.shrink();
+                  }
+                  return const Padding(
+                    padding: EdgeInsets.only(top: 12),
+                    child: Text(
+                      'Sınırsız eşleşme',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Color(0xFFDCCAFF),
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            if (!searching && !widget.canStart)
+              const Padding(
+                padding: EdgeInsets.only(top: 14),
+                child: Text(
+                  'Eşleşmeyi başlatmak için bağlantının geri gelmesi bekleniyor.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.white),
+                ),
+              ),
             if (!searching)
               Padding(
                 padding: const EdgeInsets.only(top: 16),
@@ -414,6 +537,14 @@ class _MatchPageState extends State<MatchPage> {
     final remaining = ((_session['pauseUntil'] as int? ?? 0) - DateTime.now().millisecondsSinceEpoch)
         .clamp(0, 15000);
     final videoRoom = _session['mediaRoom'];
+    if (videoRoom is String && !paused) {
+      return MatchVideo(
+        key: ValueKey(videoRoom),
+        roomId: videoRoom,
+        end: () => _leave(),
+        sessionError: _error,
+      );
+    }
     return Column(
       key: const ValueKey('match-conversation'),
       children: [
@@ -421,8 +552,12 @@ class _MatchPageState extends State<MatchPage> {
           title: Text(paused ? 'Görüşme duraklatıldı' : _state == 'active'
               ? 'Görüntülü görüşme aktif' : 'Görüntülü arama bağlanıyor…',
             style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
-          trailing: TextButton(onPressed: _leave,
-            child: const Text('Bitir', style: TextStyle(color: Colors.white))),
+          trailing: IconButton.filled(
+            onPressed: _leave,
+            tooltip: 'Görüşmeyi bitir',
+            style: IconButton.styleFrom(backgroundColor: const Color(0xFFC92242)),
+            icon: const Icon(Icons.call_end_rounded, color: Colors.white),
+          ),
         ),
         if (paused)
           Padding(
@@ -432,7 +567,12 @@ class _MatchPageState extends State<MatchPage> {
                 Text('${(remaining / 1000).ceil()} sn',
                   style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 22)),
                 if (_session['needsCoins'] == true)
-                  FilledButton(onPressed: _openPurchase, child: const Text('Coin Yükle'))
+                  FilledButton(
+                    onPressed: () => unawaited(_showPurchase(
+                      deadline: _session['pauseUntil'] as int?,
+                    )),
+                    child: const Text('Jeton Yükle'),
+                  )
                 else
                   const Text('Karşı tarafın coin yüklemesi bekleniyor.',
                     style: TextStyle(color: Colors.white)),
@@ -440,10 +580,7 @@ class _MatchPageState extends State<MatchPage> {
             ),
           ),
         if (_error case final error?) Text(error, style: const TextStyle(color: Colors.white)),
-        if (videoRoom is String && !paused)
-          Expanded(child: MatchVideo(key: ValueKey(videoRoom), roomId: videoRoom, end: _leave))
-        else
-          const Expanded(
+        const Expanded(
             child: Center(
               child: Column(
                 mainAxisSize: MainAxisSize.min,

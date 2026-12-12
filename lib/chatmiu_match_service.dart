@@ -8,9 +8,8 @@ import 'chatmiu_environment.dart';
 import 'local_emulator.dart';
 
 class MatchService {
-  static const Duration _defaultTimeout = Duration(seconds: 8);
-  static const Duration _videoTokenTimeout = Duration(seconds: 12);
-  static const bool _useLocalMatch = bool.fromEnvironment('CHATMIU_LOCAL_MATCH', defaultValue: true);
+  static const Duration _defaultTimeout = Duration(seconds: 45);
+  static const Duration _videoTokenTimeout = Duration(seconds: 45);
 
   static Future<Map<String, dynamic>> request(
       String path,
@@ -28,16 +27,11 @@ class MatchService {
       );
     }
 
-    final isRealFirebase = auth.app.options.projectId != 'demo-sohbet-app';
-    final isCloud = ChatmiuEnvironment.cloud || isRealFirebase;
-
     // test-purchase allowed in cloud for testing before release
 
-    final Uri? origin = _useLocalMatch
+    final Uri? origin = !ChatmiuEnvironment.cloud
         ? Uri.http('$localEmulatorHost:8781')
-        : (isCloud
-            ? (ChatmiuEnvironment.cloudMatchOrigin ?? Uri.parse('https://chatmiu-backend.onrender.com'))
-            : Uri.http('$localEmulatorHost:8781'));
+        : (ChatmiuEnvironment.cloudMatchOrigin ?? Uri.parse('https://chatmiu-backend.onrender.com'));
 
     if (origin == null) {
       throw const MatchServiceError(
@@ -45,14 +39,6 @@ class MatchService {
         code: 'missing-origin',
       );
     }
-
-    String idToken = 'bypass-token-${user.uid}';
-    try {
-      final token = await user.getIdToken(true).timeout(_defaultTimeout);
-      if (token != null && token.isNotEmpty) {
-        idToken = token;
-      }
-    } catch (_) {}
 
     final basePath = origin.path.endsWith('/')
         ? origin.path.substring(0, origin.path.length - 1)
@@ -63,21 +49,25 @@ class MatchService {
         ? _videoTokenTimeout
         : _defaultTimeout;
 
-    final headers = <String, String>{
-      'Content-Type': 'application/json',
-      'Accept': 'application/json',
-      'Authorization': 'Bearer $idToken',
-    };
-
     final client = http.Client();
-    try {
-      final req = http.Request('POST', targetUri)
+    Future<http.Response> send(String idToken) {
+      final request = http.Request('POST', targetUri)
         ..followRedirects = false
-        ..headers.addAll(headers)
+        ..headers.addAll({
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+          'Authorization': 'Bearer $idToken',
+        })
         ..body = jsonEncode(payload);
-
-      final response = await client.send(req)
+      return client.send(request)
           .then(http.Response.fromStream).timeout(timeoutDuration);
+    }
+
+    try {
+      var response = await send(await _idToken(user));
+      if (response.statusCode == 401 && auth.currentUser?.uid == user.uid) {
+        response = await send(await _idToken(user, forceRefresh: true));
+      }
 
       return decodeResponse(
         response.statusCode,
@@ -97,6 +87,27 @@ class MatchService {
     } finally {
       client.close();
     }
+  }
+
+  static Future<String> _idToken(User user, {bool forceRefresh = false}) async {
+    String? token;
+    try {
+      token = await user.getIdToken(forceRefresh).timeout(_defaultTimeout);
+    } on FirebaseAuthException catch (error) {
+      final message = error.message?.toLowerCase() ?? '';
+      if (error.code == 'network-request-failed' ||
+          message.contains('connection reset')) {
+        throw const MatchServiceError(
+          'Oturum doğrulanırken bağlantı kesildi. Tekrar deneyin.',
+          code: 'network-error',
+        );
+      }
+    }
+    if (token != null && token.isNotEmpty) return token;
+    throw const MatchServiceError(
+      'Oturum doğrulanamadı. Lütfen tekrar giriş yapın.',
+      code: 'auth-required',
+    );
   }
 
   static Map<String, dynamic> decodeResponse(
@@ -129,16 +140,22 @@ class MatchService {
       (403, 'email-verification-required') => 'Önce e-posta adresinizi doğrulayın.',
       (403, 'recent-authentication-required') => 'Güvenlik için yeniden giriş yapıp talebi tekrar gönderin.',
       (_, 'video-not-authorized') => 'Görüntülü görüşme için etkin oda, yaş uygunluğu ve hesap izni gerekir.',
+      (_, 'insufficient-coins') when path == '/match' =>
+        'Eşleşme başlatmak için jeton yükleyin.',
       (_, 'insufficient-coins') => 'Bu işlem için yeterli jetonunuz yok.',
       (_, 'gender-required') => 'Devam etmek için cinsiyet beyanı gerekir.',
       (_, 'chat-unavailable') => 'Bu kullanıcıyla yeni sohbet açılamıyor.',
       (_, 'invalid-country') => 'Geçerli bir ülke seçin.',
-      (403, _) => 'Bu işlem için hesap erişim izni gerekli.',
-      (>= 500, _) => 'Eşleşme servisi işlemi tamamlayamadı. Tekrar deneyin.',
-      (_, _) when body == null => 'Sunucudan geçersiz yanıt alındı.',
-      _ => 'İşlem tamamlanamadı. Tekrar deneyin.',
+      (403, _) => 'Bu işlem için hesap erişim izni gerekli (HTTP 403).',
+      (>= 500, _) => 'Eşleşme servisi işlemi tamamlayamadı. (HTTP $status${error != null ? ': $error' : ''})',
+      (_, _) when body == null => 'Sunucudan geçersiz yanıt alındı (HTTP $status).',
+      _ => 'İşlem tamamlanamadı (HTTP $status${error != null ? ': $error' : ''}).',
     };
-    throw MatchServiceError(message, statusCode: status);
+    throw MatchServiceError(
+      message,
+      code: error is String ? error : null,
+      statusCode: status,
+    );
   }
 }
 

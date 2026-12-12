@@ -4,6 +4,90 @@ import 'chatmiu_theme.dart';
 
 const profileFollowsEnabled = true;
 
+Future<void> _requestProfileFollow(
+  DocumentReference<Map<String, dynamic>> reference,
+  String uid,
+  String peer,
+) async {
+  final fields = <String, dynamic>{
+    'from': uid,
+    'to': peer,
+    'createdAt': FieldValue.serverTimestamp(),
+  };
+  // The server permits pending for private profiles and accepted for public ones.
+  try {
+    await reference.set({...fields, 'status': 'pending'});
+  } on FirebaseException catch (error) {
+    if (error.code != 'permission-denied') rethrow;
+    await reference.set({...fields, 'status': 'accepted'});
+  }
+}
+
+class ProfileFollowButton extends StatefulWidget {
+  const ProfileFollowButton({super.key, required this.uid, required this.peer});
+
+  final String uid;
+  final String peer;
+
+  @override
+  State<ProfileFollowButton> createState() => _ProfileFollowButtonState();
+}
+
+class _ProfileFollowButtonState extends State<ProfileFollowButton> {
+  late final _edges = FirebaseFirestore.instance.collection('chatmiuProfileFollows');
+  late final _updates = _edges
+      .where('from', isEqualTo: widget.uid)
+      .where('to', isEqualTo: widget.peer)
+      .snapshots();
+  bool _saving = false;
+
+  Future<void> _change(bool hasFollow) async {
+    setState(() => _saving = true);
+    final reference = _edges.doc('${widget.uid}:${widget.peer}');
+    try {
+      if (hasFollow) {
+        await reference.delete();
+      } else {
+        await _requestProfileFollow(reference, widget.uid, widget.peer);
+      }
+    } on FirebaseException {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Takip işlemi tamamlanamadı.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: _updates,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) return const Text('Takip şu anda kullanılamıyor.');
+        final records = snapshot.data?.docs;
+        if (records == null) return const CircularProgressIndicator();
+        final hasFollow = records.isNotEmpty;
+        final pending = hasFollow && records.first.data()['status'] == 'pending';
+        final label = pending
+            ? 'İsteği iptal et'
+            : hasFollow ? 'Takipten çık' : 'Takip et';
+        return Column(
+          children: [
+            if (pending) const Text('Takip isteği bekliyor'),
+            FilledButton(
+              onPressed: _saving ? null : () => _change(hasFollow),
+              child: Text(label),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
 class ProfileFollowCounts extends StatefulWidget {
   const ProfileFollowCounts({super.key, required this.uid});
   final String uid;
@@ -23,19 +107,7 @@ class _ProfileFollowCountsState extends State<ProfileFollowCounts> {
       return;
     }
     final ref = _edges.doc('${widget.uid}:$peer');
-    // The server decides which of the two states is allowed without
-    // giving the requesting account read access to the private profile.
-    await _write(() async {
-      final fields = <String, dynamic>{
-        'from': widget.uid, 'to': peer, 'createdAt': FieldValue.serverTimestamp(),
-      };
-      try {
-        await ref.set({...fields, 'status': 'pending'});
-      } on FirebaseException catch (error) {
-        if (error.code != 'permission-denied') rethrow;
-        await ref.set({...fields, 'status': 'accepted'});
-      }
-    });
+    await _write(() => _requestProfileFollow(ref, widget.uid, peer));
   }
 
   void _notify(String message) {

@@ -2,5 +2,5 @@ import 'package:flutter/foundation.dart';
 
 String get localEmulatorHost =>
     !kIsWeb && defaultTargetPlatform == TargetPlatform.android
-        ? '192.168.1.103'
+        ? '10.0.2.2'
         : '127.0.0.1';

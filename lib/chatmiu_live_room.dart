@@ -21,6 +21,24 @@ class ChatmiuLiveRoom extends StatefulWidget {
 }
 
 class _ChatmiuLiveRoomState extends State<ChatmiuLiveRoom> {
+  DocumentReference<Map<String, dynamic>>? _joinEntry;
+  bool _joinAnnounced = false;
+
+  Future<void> _announceViewerJoin(String roomId) async {
+    if (_host || _joinAnnounced) return;
+    final uid = _uid;
+    if (uid == null) return;
+    _joinAnnounced = true;
+    try {
+      final entry = _joinEntry ??= FirebaseFirestore.instance
+          .collection('chatmiuLive').doc(roomId).collection('comments').doc();
+      await ChatmiuData.announceRoomJoin(entry: entry, uid: uid, live: true);
+    } catch (_) {
+      _joinAnnounced = false;
+      if (mounted) debugPrint('Canlı yayına katılım mesajı kaydedilemedi.');
+    }
+  }
+
   static const _mediaUrl = String.fromEnvironment('CHATMIU_MEDIA_URL');
   static final _server = Uri.tryParse(_mediaUrl.isNotEmpty
       ? _mediaUrl
@@ -111,7 +129,7 @@ class _ChatmiuLiveRoomState extends State<ChatmiuLiveRoom> {
         'Content-Type': 'application/json',
       },
       body: jsonEncode(payload),
-    ).timeout(const Duration(seconds: 12));
+    ).timeout(const Duration(seconds: 60));
     final decoded = response.headers['content-type']?.contains('application/json') == true
         ? jsonDecode(response.body) : null;
     final fields = decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
@@ -207,6 +225,7 @@ class _ChatmiuLiveRoomState extends State<ChatmiuLiveRoom> {
         _microphone = true;
       });
       adopted = true;
+      unawaited(_announceViewerJoin(roomId));
     } on _MediaError catch (error) {
       if (mounted && attempt == _attempt) setState(() => _error = error.message);
     } catch (_) {
@@ -400,14 +419,21 @@ class _ChatmiuLiveRoomState extends State<ChatmiuLiveRoom> {
       return _localVideoTrack;
     }
     final room = _room;
-    final hostUid = widget.broadcast?.data()['hostUid'];
-    final rtc.Participant<rtc.TrackPublication>? participant = _host
-        ? room?.localParticipant
-        : room?.remoteParticipants.values
-            .where((remote) => remote.identity == hostUid).firstOrNull;
-    for (final publication in participant?.videoTrackPublications ?? const <rtc.TrackPublication>[]) {
-      if (publication.track case final rtc.VideoTrack track when !publication.muted) {
-        return track;
+    if (_host) {
+      for (final publication in room?.localParticipant?.videoTrackPublications ?? const <rtc.TrackPublication>[]) {
+        if (publication.track case final rtc.VideoTrack track when !publication.muted) {
+          return track;
+        }
+      }
+    } else {
+      if (room != null) {
+        for (final participant in room.remoteParticipants.values) {
+          for (final publication in participant.videoTrackPublications) {
+            if (publication.track case final rtc.VideoTrack track when !publication.muted) {
+              return track;
+            }
+          }
+        }
       }
     }
     return null;
@@ -653,6 +679,13 @@ class _ChatmiuLiveRoomState extends State<ChatmiuLiveRoom> {
                                             final cData = comments[index].data();
                                             final cAuthor = cData['authorName'] as String? ?? 'Katılımcı';
                                             final cText = cData['text'] as String? ?? '';
+                                            if (cData['kind'] == 'join') {
+                                              return Padding(
+                                                padding: const EdgeInsets.symmetric(vertical: 4),
+                                                child: Text('$cAuthor canlı yayına katıldı',
+                                                  style: const TextStyle(color: Color(0xFFE2C6FA), fontSize: 13)),
+                                              );
+                                            }
                                             final isHostComment = cData['authorUid'] == broadcastData?['hostUid'] || (_host && cData['authorUid'] == _uid);
 
                                             return Padding(

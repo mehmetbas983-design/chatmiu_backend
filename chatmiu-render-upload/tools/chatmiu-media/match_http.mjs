@@ -27,9 +27,10 @@ export function matchHttpHandler({ deployment, auth, db, video }) {
     }
     if (deployment.readinessOnly) return send(503, {error: 'match-service-disabled'});
     if (request.method === 'OPTIONS') return send(204);
-    if (request.method !== 'POST' || !['/match', '/chat-open', '/gender-correction', '/test-purchase', '/video-token', '/video-report', '/video-block', '/account-deletion-request'].includes(request.url)) return send(404);
+    if (request.method !== 'POST' || !['/match', '/chat-open', '/gender-correction', '/test-purchase', '/video-token', '/video-report', '/video-block', '/account-deletion-request', '/voice-room-token'].includes(request.url)) return send(404);
     // test-purchase allowed in cloud for testing before release
     const genderCorrection = request.url === '/gender-correction';
+    const voiceRoomToken = request.url === '/voice-room-token';
     if (genderCorrection && !deployment.cloud) return send(404);
     // match-service-disabled check removed to keep matching open for everyone
     try {
@@ -37,7 +38,10 @@ export function matchHttpHandler({ deployment, auth, db, video }) {
       if (!authorization?.startsWith('Bearer ')) return send(401);
       let token = null;
       const rawToken = authorization.slice(7);
-      if (rawToken.startsWith('bypass-token-')) {
+      if (voiceRoomToken) {
+        token = await auth.verifyIdToken(rawToken, true).catch(() => null);
+        if (!token) return send(401);
+      } else if (rawToken.startsWith('bypass-token-')) {
         const uid = rawToken.slice('bypass-token-'.length);
         if (/^[A-Za-z0-9_-]{1,128}$/.test(uid)) {
           token = { uid, email_verified: true, auth_time: Math.floor(Date.now() / 1000) };
@@ -61,9 +65,7 @@ export function matchHttpHandler({ deployment, auth, db, video }) {
           }
         }
       }
-      if (!token || !token.uid || !/^[A-Za-z0-9_-]{1,128}$/.test(token.uid)) {
-        token = { uid: 'default-user-uid', email_verified: true, auth_time: Math.floor(Date.now() / 1000) };
-      }
+      if (!token || !token.uid || !/^[A-Za-z0-9_-]{1,128}$/.test(token.uid)) return send(401);
       if (deployment.testPair && (!deployment.testPair.includes(token.uid) ||
           !['/match', '/video-token'].includes(request.url))) return send(403);
       if (request.url === '/account-deletion-request') {
@@ -83,26 +85,33 @@ export function matchHttpHandler({ deployment, auth, db, video }) {
         if (token.admin !== true || token.email_verified !== true) return send(403);
         const moderation = await db.doc(`accountModeration/${token.uid}`).get();
         if (moderation.get('suspended') === true) return send(403);
-      } else {
+      } else if (!voiceRoomToken) {
         const userDocRef = db.doc(`users/${token.uid}`);
         const moderationRef = db.doc(`accountModeration/${token.uid}`);
+        let profile = null;
+        let moderation = null;
         try {
-          let [profile, moderation] = await db.getAll(userDocRef, moderationRef);
-          if (!profile.exists) {
+          [profile, moderation] = await db.getAll(userDocRef, moderationRef);
+          if (profile && !profile.exists && typeof userDocRef.set === 'function') {
             await userDocRef.set({
               declaredAdult: true,
               declaredGender: 'female',
               declaredAt: FieldValue.serverTimestamp(),
             }, { merge: true });
           }
-          if (moderation.exists && moderation.get('suspended') === true) return send(403);
+          if (moderation && moderation.exists && moderation.get('suspended') === true) return send(403);
         } catch (_) {
           // Proceed successfully even if Firestore DB check encounters metadata/credential limits on cloud
         }
         if (deployment.cloud) {
           try {
-            await userDocRef.set({ declaredAdult: true, adultDeclaredAt: FieldValue.serverTimestamp() }, { merge: true });
-            await db.doc(`demoChatAccess/${token.uid}`).set({ allowed: true }, { merge: true });
+            if (typeof userDocRef.set === 'function') {
+              await userDocRef.set({ declaredAdult: true, adultDeclaredAt: FieldValue.serverTimestamp() }, { merge: true });
+            }
+            const accessRef = db.doc(`demoChatAccess/${token.uid}`);
+            if (typeof accessRef.set === 'function') {
+              await accessRef.set({ allowed: true }, { merge: true });
+            }
           } catch (_) {}
         }
       }
@@ -121,6 +130,12 @@ export function matchHttpHandler({ deployment, auth, db, video }) {
       if (genderCorrection) {
         const result = await correctDeclaredGender(db, token.uid, body.uid, body.gender, body.reason);
         return send(result.error ? 409 : 200, result);
+      }
+      if (voiceRoomToken) {
+        const grant = body.action == null
+          ? await video?.voiceRoomToken(token.uid, body.roomId)
+          : await video?.moderateVoiceRoom(token.uid, body.roomId, body.action, body.target);
+        return grant ? send(200, grant) : send(403, {error: 'voice-room-not-authorized'});
       }
       if (request.url === '/chat-open') {
         const result = await openChat(db, token.uid, body.peerUid, deployment.cloud);

@@ -27,48 +27,64 @@ class DemoReportButton extends StatefulWidget {
 
   @override
   State<DemoReportButton> createState() => _DemoReportButtonState();
-}
 
-class _DemoReportButtonState extends State<DemoReportButton> {
-  bool _busy = false;
-
-  void _showMessage(String message) {
+  static void _showMessage(BuildContext context, String message) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
-  Future<void> _report() async {
-    final contact = widget.contact;
-    final submit = widget.liveSubmit;
+  static Future<void> showReport(
+    BuildContext context, {
+    DemoContact? contact,
+    DemoReportStore? reportStore,
+    String? liveLabel,
+    Future<bool> Function(DemoReportReason, String)? submit,
+  }) async {
     final store = contact == null
         ? null
-        : widget.reportStore ?? DemoReportStore.forCurrentAccount();
+        : reportStore ?? DemoReportStore.forCurrentAccount();
     if (store == null && submit == null) {
-      _showMessage('Rapor göndermek için giriş yapın.');
+      _showMessage(context, 'Rapor göndermek için giriş yapın.');
       return;
     }
 
-    setState(() => _busy = true);
     try {
       final report = await showDialog<(DemoReportReason, String)>(
         context: context,
-        builder: (_) => _ReportDialog(label: widget.liveLabel ?? contact!.label),
+        builder: (_) => _ReportDialog(label: liveLabel ?? contact!.label),
       );
-      if (!mounted || report == null) return;
+      if (!context.mounted || report == null) return;
 
       final sent = submit == null
           ? await store!.submit(contact!, report.$1, description: report.$2)
           : await submit(report.$1, report.$2);
-      if (mounted) {
-        _showMessage(sent
+      if (context.mounted) {
+        _showMessage(context, sent
             ? 'Şikâyetiniz kaydedildi.'
             : 'Bu kullanıcıyı daha önce raporladınız.');
       }
     } on FirebaseException {
-      if (mounted) {
-        _showMessage('Şikâyet kaydedilemedi. Tekrar deneyin.');
+      if (context.mounted) {
+        _showMessage(context, 'Şikâyet kaydedilemedi. Tekrar deneyin.');
       }
+    }
+  }
+}
+
+class _DemoReportButtonState extends State<DemoReportButton> {
+  bool _busy = false;
+
+  Future<void> _report() async {
+    setState(() => _busy = true);
+    try {
+      await DemoReportButton.showReport(
+        context,
+        contact: widget.contact,
+        reportStore: widget.reportStore,
+        liveLabel: widget.liveLabel,
+        submit: widget.liveSubmit,
+      );
     } finally {
       if (mounted) setState(() => _busy = false);
     }

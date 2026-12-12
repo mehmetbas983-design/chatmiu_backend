@@ -17,6 +17,23 @@ class DemoBlockButton extends StatefulWidget {
 
   @override
   State<DemoBlockButton> createState() => _DemoBlockButtonState();
+
+  static Future<void> save(
+    BuildContext context,
+    DemoBlockList blockList,
+    DemoContact contact, {
+    required bool blocked,
+  }) async {
+    try {
+      await blockList.setBlocked(contact, blocked: blocked);
+    } on FirebaseException {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Engelleme tercihi kaydedilemedi.')),
+        );
+      }
+    }
+  }
 }
 
 class _DemoBlockButtonState extends State<DemoBlockButton> {
@@ -25,13 +42,9 @@ class _DemoBlockButtonState extends State<DemoBlockButton> {
   Future<void> _save() async {
     setState(() => _saving = true);
     try {
-      await widget.blockList.setBlocked(widget.contact, blocked: widget.blocked);
-    } on FirebaseException {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Engelleme tercihi kaydedilemedi.')),
-        );
-      }
+      await DemoBlockButton.save(
+        context, widget.blockList, widget.contact, blocked: widget.blocked,
+      );
     } finally {
       if (mounted) setState(() => _saving = false);
     }
