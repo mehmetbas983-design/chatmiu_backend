@@ -50,13 +50,60 @@ export function videoService(db, key, secret, {
     return {room,url:signal,token:await access.toJwt()};
   }
 
+  const voiceRoomId = /^[A-Za-z0-9]{20}$/;
+  const voiceMemberId = /^[A-Za-z0-9_-]{1,128}$/;
+  const voiceBlock = (id, uid) => db.doc(`chatmiuVoiceRoomBlocks/${id}/members/${uid}`);
+
+  async function moderateVoiceRoom(uid, id, action, target) {
+    if (testPair || typeof id !== 'string' || !voiceRoomId.test(id) ||
+        !['list', 'kick', 'block'].includes(action)) return null;
+    const reference = db.doc(`chatmiuVoiceRooms/${id}`);
+    const [listing, moderation] = await db.getAll(reference, db.doc(`accountModeration/${uid}`));
+    if (listing.get('hostUid') !== uid || moderation.get('suspended') === true) return null;
+    const mediaRoom = `chatmiu-voice-${id}`;
+
+    if (action === 'list') {
+      const participants = (await rtc.listParticipants(mediaRoom))
+        .filter(peer => peer.identity !== uid && voiceMemberId.test(peer.identity));
+      if (!participants.length) return {participants: []};
+      const profiles = await db.getAll(...participants.map(peer => db.doc(`users/${peer.identity}`)));
+      return {participants: participants.map((peer, index) => {
+        const profile = profiles[index];
+        const name = [profile.get('username'), profile.get('name'), profile.get('displayName')]
+          .find(value => typeof value === 'string' && value.trim());
+        return {uid: peer.identity, name: name?.trim().slice(0, 80) || 'Katılımcı'};
+      })};
+    }
+
+    if (typeof target !== 'string' || !voiceMemberId.test(target) || target === uid) return null;
+    const ok = await db.runTransaction(async transaction => {
+      const current = await transaction.get(reference);
+      if (current.get('hostUid') !== uid) return false;
+      if (action === 'block') {
+        transaction.set(voiceBlock(id, target), {blockedAt: FieldValue.serverTimestamp()});
+      }
+      const seats = current.get('seats');
+      if (Array.isArray(seats) && seats.some(seat => seat?.uid === target)) {
+        transaction.update(reference, {seats: seats.map(seat => seat?.uid === target ? {} : seat)});
+      }
+      return true;
+    });
+    if (!ok) return null;
+    try {
+      await rtc.removeParticipant(mediaRoom, target);
+    } catch (error) {
+      if (error?.status !== 404 && error?.code !== 'not_found') throw error;
+    }
+    return {removed: true};
+  }
+
   async function voiceRoomToken(uid, id) {
     if (testPair || typeof id !== 'string' || !/^[A-Za-z0-9]{20}$/.test(id)) return null;
     const listing = await db.doc(`chatmiuVoiceRooms/${id}`).get();
     const host = listing.get('hostUid');
     if (typeof host !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(host)) return null;
 
-    const checks = [db.doc(`accountModeration/${uid}`)];
+    const checks = [db.doc(`accountModeration/${uid}`), voiceBlock(id, uid)];
     if (host !== uid) {
       checks.push(
         db.doc(`accountModeration/${host}`),
@@ -64,8 +111,8 @@ export function videoService(db, key, secret, {
         db.doc(`demoChatBlocks/${uid}/peers/${host}`),
       );
     }
-    const [memberModeration, hostModeration, ...blocks] = await db.getAll(...checks);
-    if (memberModeration.get('suspended') === true ||
+    const [memberModeration, roomBlock, hostModeration, ...blocks] = await db.getAll(...checks);
+    if (roomBlock.exists || memberModeration.get('suspended') === true ||
         hostModeration?.get('suspended') === true || blocks.some(doc => doc.exists)) return null;
 
     const seats = listing.get('seats');
@@ -159,5 +206,5 @@ export function videoService(db, key, secret, {
     });
   }, 1000).unref();
 
-  return {token,voiceRoomToken,report,block,sweep};
+  return {token,voiceRoomToken,moderateVoiceRoom,report,block,sweep};
 }

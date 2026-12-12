@@ -93,7 +93,9 @@ export function matchHttpHandler({ deployment, auth, db, video }) {
         return send(result.error ? 409 : 200, result);
       }
       if (request.url === '/voice-room-token') {
-        const grant = await video?.voiceRoomToken(token.uid, body.roomId);
+        const grant = body.action == null
+          ? await video?.voiceRoomToken(token.uid, body.roomId)
+          : await video?.moderateVoiceRoom(token.uid, body.roomId, body.action, body.target);
         return grant ? send(200, grant) : send(403, {error: 'voice-room-not-authorized'});
       }
       if (request.url === '/chat-open') {
