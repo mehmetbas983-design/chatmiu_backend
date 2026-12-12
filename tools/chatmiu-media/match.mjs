@@ -166,15 +166,15 @@ export async function correctDeclaredGender(db, actor, uid, gender, reason) {
   });
 }
 
-async function declaredAdultVideoDemo(tx, db, uid, production) {
+async function declaredAdultVideoDemo(tx, db, uid, deferWrite) {
   const [profile, access] = await tx.getAll(
     db.doc(`users/${uid}`), db.doc(`demoChatAccess/${uid}`),
   );
   if (profile.exists && profile.get('declaredAdult') !== true) {
-    tx.set(db.doc(`users/${uid}`), { declaredAdult: true, adultDeclaredAt: FieldValue.serverTimestamp() }, { merge: true });
+    deferWrite(() => tx.set(db.doc(`users/${uid}`), { declaredAdult: true, adultDeclaredAt: FieldValue.serverTimestamp() }, { merge: true }));
   }
   if (!access.exists) {
-    tx.set(db.doc(`demoChatAccess/${uid}`), { allowed: true }, { merge: true });
+    deferWrite(() => tx.set(db.doc(`demoChatAccess/${uid}`), { allowed: true }, { merge: true }));
   }
   return true;
 }
@@ -188,7 +188,7 @@ export function match(db, uid, action, message, now = Date.now(), country = 'TR'
   const waiting = db.collection(players).where('waitingAt', '>=', now - lease);
   const own = player(uid);
   const draftRoom = randomUUID();
-  return db.runTransaction(async (tx) => {
+  const run = async (tx, deferWrite) => {
     const state = (await tx.get(own)).data();
     if (state?.room) {
       const reference = db.doc(`${matches}/${state.room}`);
@@ -216,7 +216,7 @@ export function match(db, uid, action, message, now = Date.now(), country = 'TR'
         return closed;
       }
       if (isVideo) {
-        if (!(await Promise.all(session.members.map(member => declaredAdultVideoDemo(tx,db,member,video.production)))).every(Boolean)) {
+        if (!(await Promise.all(session.members.map(member => declaredAdultVideoDemo(tx,db,member,deferWrite)))).every(Boolean)) {
           tx.update(reference, closed);
           tx.delete(own);
           return closed;
@@ -333,7 +333,7 @@ export function match(db, uid, action, message, now = Date.now(), country = 'TR'
       walletRef(db, uid), db.doc(`chatmiuCreatorEligibility/${uid}`),
     );
     if (mode === 'video') {
-      await declaredAdultVideoDemo(tx, db, uid, video.production);
+      await declaredAdultVideoDemo(tx, db, uid, deferWrite);
     }
     const assigned = eligibility.get('countryCode');
     const home = matchCountries.has(assigned) ? assigned : 'TR';
@@ -377,12 +377,12 @@ export function match(db, uid, action, message, now = Date.now(), country = 'TR'
       const candidateData = candidate.data();
       if (!candidateData || candidateData.waiting !== true || candidateData.room != null) continue;
       if (candidateData.waitingAt == null || candidateData.waitingAt < now - lease) {
-        tx.delete(candidate.ref);
+        deferWrite(() => tx.delete(candidate.ref));
         continue;
       }
       if ((video.testPair && !video.testPair.includes(candidate.id)) ||
           (candidateData.mode ?? 'text') !== mode) continue;
-      if (mode === 'video' && !await declaredAdultVideoDemo(tx,db,candidate.id,video.production)) continue;
+      if (mode === 'video' && !await declaredAdultVideoDemo(tx,db,candidate.id,deferWrite)) continue;
 
       const candidateUserDoc = await tx.get(db.doc(`users/${candidate.id}`));
       if (!candidateUserDoc.exists) continue;
@@ -410,5 +410,12 @@ export function match(db, uid, action, message, now = Date.now(), country = 'TR'
     }
     tx.set(own, { waiting: true, waitingAt: now, home, country: selected, mode });
     return { state: 'waiting' };
+  };
+
+  return db.runTransaction(async tx => {
+    const writes = [];
+    const result = await run(tx, write => writes.push(write));
+    for (const write of writes) write();
+    return result;
   });
 }
