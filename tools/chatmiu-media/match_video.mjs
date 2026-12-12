@@ -50,6 +50,35 @@ export function videoService(db, key, secret, {
     return {room,url:signal,token:await access.toJwt()};
   }
 
+  async function voiceRoomToken(uid, id) {
+    if (testPair || typeof id !== 'string' || !/^[A-Za-z0-9]{20}$/.test(id)) return null;
+    const listing = await db.doc(`chatmiuVoiceRooms/${id}`).get();
+    const host = listing.get('hostUid');
+    if (typeof host !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(host)) return null;
+
+    const checks = [db.doc(`accountModeration/${uid}`)];
+    if (host !== uid) {
+      checks.push(
+        db.doc(`accountModeration/${host}`),
+        db.doc(`demoChatBlocks/${host}/peers/${uid}`),
+        db.doc(`demoChatBlocks/${uid}/peers/${host}`),
+      );
+    }
+    const [memberModeration, hostModeration, ...blocks] = await db.getAll(...checks);
+    if (memberModeration.get('suspended') === true ||
+        hostModeration?.get('suspended') === true || blocks.some(doc => doc.exists)) return null;
+
+    const seats = listing.get('seats');
+    const canSpeak = Array.isArray(seats) && seats.slice(0, 8).some(seat => seat?.uid === uid);
+    const room = `chatmiu-voice-${id}`;
+    const access = new AccessToken(activeKey, activeSecret, {identity: uid, ttl: '5m'});
+    access.addGrant({
+      roomJoin: true, room, canPublish: canSpeak, canSubscribe: true, canPublishData: false,
+      canPublishSources: canSpeak ? [TrackSource.MICROPHONE] : [],
+    });
+    return {room, url: signal, token: await access.toJwt(), canSpeak};
+  }
+
   async function evidence(uid) {
     const current = await session(uid);
     if (!current || !open(current.state)) return {};
@@ -130,5 +159,5 @@ export function videoService(db, key, secret, {
     });
   }, 1000).unref();
 
-  return {token,evidence,report,block,sweep};
+  return {token,voiceRoomToken,report,block,sweep};
 }

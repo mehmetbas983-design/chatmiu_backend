@@ -28,7 +28,7 @@ export function matchHttpHandler({ deployment, auth, db, video }) {
     }
     if (deployment.readinessOnly) return send(503, {error: 'match-service-disabled'});
     if (request.method === 'OPTIONS') return send(204);
-    if (request.method !== 'POST' || !['/match', '/chat-open', '/gender-correction', '/test-purchase', '/video-token', '/video-report', '/video-block', '/account-deletion-request'].includes(request.url)) return send(404);
+    if (request.method !== 'POST' || !['/match', '/chat-open', '/gender-correction', '/test-purchase', '/video-token', '/video-report', '/video-block', '/account-deletion-request', '/voice-room-token'].includes(request.url)) return send(404);
     // test-purchase allowed in cloud for testing before release
     const genderCorrection = request.url === '/gender-correction';
     if (genderCorrection && !deployment.cloud) return send(404);
@@ -91,6 +91,10 @@ export function matchHttpHandler({ deployment, auth, db, video }) {
       if (genderCorrection) {
         const result = await correctDeclaredGender(db, token.uid, body.uid, body.gender, body.reason);
         return send(result.error ? 409 : 200, result);
+      }
+      if (request.url === '/voice-room-token') {
+        const grant = await video?.voiceRoomToken(token.uid, body.roomId);
+        return grant ? send(200, grant) : send(403, {error: 'voice-room-not-authorized'});
       }
       if (request.url === '/chat-open') {
         const result = await openChat(db, token.uid, body.peerUid, deployment.cloud);
