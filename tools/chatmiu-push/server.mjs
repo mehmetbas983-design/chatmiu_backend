@@ -9,6 +9,7 @@ import { sendChatGift } from './chat_gifts.mjs';
 import { chatCalls } from './chat_calls.mjs';
 import { sendChatVoice } from './chat_voice.mjs';
 import { profileFollowCounts } from './profile_follow_counts.mjs';
+import { decorationCalendar } from './decoration_calendar.mjs';
 import { chatMute, chatPreferences, editChatMessage, reactToChatMessage } from './chat_preferences.mjs';
 
 const projectId = process.env.CHATMIU_FIREBASE_PROJECT_ID;
@@ -99,6 +100,7 @@ const routes = new Map([
   ['/chat-calls', chatCalls(db, getMessaging(app), installations)],
   ['/chat-preferences', chatPreferences(db)],
   ['/profile-follow-counts', profileFollowCounts(db)],
+  ['/decoration-calendar', decorationCalendar(db, () => FieldValue.serverTimestamp())],
   ['/chat-message-edit', editChatMessage(db)],
   ['/chat-voice', sendChatVoice(db)],
   ['/chat-message-reaction', reactToChatMessage(db)],
