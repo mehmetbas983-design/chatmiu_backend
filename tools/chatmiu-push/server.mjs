@@ -3,13 +3,14 @@ import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { applicationDefault, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import { FieldPath, FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
 import { sendChatGift } from './chat_gifts.mjs';
 import { chatCalls } from './chat_calls.mjs';
 import { sendChatVoice } from './chat_voice.mjs';
 import { profileFollowCounts } from './profile_follow_counts.mjs';
 import { decorationCalendar } from './decoration_calendar.mjs';
+import { dailyTasks } from './daily_tasks.mjs';
 import { chatMute, chatPreferences, editChatMessage, reactToChatMessage } from './chat_preferences.mjs';
 
 const projectId = process.env.CHATMIU_FIREBASE_PROJECT_ID;
@@ -101,6 +102,7 @@ const routes = new Map([
   ['/chat-preferences', chatPreferences(db)],
   ['/profile-follow-counts', profileFollowCounts(db)],
   ['/decoration-calendar', decorationCalendar(db, () => FieldValue.serverTimestamp())],
+  ['/daily-tasks', dailyTasks(db, () => FieldValue.serverTimestamp(), uid => new FieldPath('seen', uid))],
   ['/chat-message-edit', editChatMessage(db)],
   ['/chat-voice', sendChatVoice(db)],
   ['/chat-message-reaction', reactToChatMessage(db)],
