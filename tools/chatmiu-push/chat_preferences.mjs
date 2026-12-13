@@ -43,8 +43,9 @@ const reactionChoices = new Set(['❤️', '👍', '😂', '😮', '😢', '🙏
 
 export function reactToChatMessage(db) {
   return async (uid, { peer, messageId, reaction }) => {
-    if (!validPeer(uid, peer) || typeof messageId !== 'string' ||
-        !messagePattern.test(messageId) || (reaction !== '' && !reactionChoices.has(reaction))) return 400;
+    if ((!validPeer(uid, peer) && peer !== 'chatmiu_system') ||
+        typeof messageId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(messageId) ||
+        messageId.startsWith('call_') || (reaction !== '' && !reactionChoices.has(reaction))) return 400;
     const thread = threadFor(db, uid, peer);
     const message = thread.collection('messages').doc(messageId);
     return db.runTransaction(async tx => {
