@@ -5,6 +5,7 @@ import { applicationDefault, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
+import { sendChatGift } from './chat_gifts.mjs';
 
 const projectId = process.env.CHATMIU_FIREBASE_PROJECT_ID;
 if (!projectId) throw new Error('CHATMIU_FIREBASE_PROJECT_ID must be set.');
@@ -88,7 +89,11 @@ async function send(uid, { peer, messageId }) {
   return 204;
 }
 
-const routes = new Map([['/devices', register], ['/messages', send]]);
+const routes = new Map([
+  ['/devices', register],
+  ['/messages', send],
+  ['/gifts', (uid, data) => sendChatGift(db, () => FieldValue.serverTimestamp(), uid, data)],
+]);
 const server = createServer(async (request, response) => {
   response.setHeader('Cache-Control', 'no-store');
   if (request.method === 'GET' && request.url === '/healthz') {
