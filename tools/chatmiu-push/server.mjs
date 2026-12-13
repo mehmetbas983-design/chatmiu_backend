@@ -6,6 +6,7 @@ import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
 import { sendChatGift } from './chat_gifts.mjs';
+import { chatCalls } from './chat_calls.mjs';
 
 const projectId = process.env.CHATMIU_FIREBASE_PROJECT_ID;
 if (!projectId) throw new Error('CHATMIU_FIREBASE_PROJECT_ID must be set.');
@@ -91,6 +92,7 @@ async function send(uid, { peer, messageId }) {
 
 const routes = new Map([
   ['/devices', register],
+  ['/chat-calls', chatCalls(db, getMessaging(app), installations)],
   ['/messages', send],
   ['/gifts', (uid, data) => sendChatGift(db, () => FieldValue.serverTimestamp(), uid, data)],
 ]);
@@ -131,7 +133,13 @@ const server = createServer(async (request, response) => {
       response.writeHead(400).end();
       return;
     }
-    response.writeHead(await handler(identity.uid, data)).end();
+    const result = await handler(identity.uid, data);
+    if (typeof result === 'number') {
+      response.writeHead(result).end();
+    } else {
+      const { status, closeRoom, ...payload } = result;
+      response.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(payload));
+    }
   } catch (error) {
     response.writeHead(error instanceof SyntaxError ? 400 : 503).end();
   }
