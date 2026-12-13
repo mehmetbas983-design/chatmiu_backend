@@ -7,6 +7,7 @@ import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
 import { sendChatGift } from './chat_gifts.mjs';
 import { chatCalls } from './chat_calls.mjs';
+import { chatMute, chatPreferences, editChatMessage } from './chat_preferences.mjs';
 
 const projectId = process.env.CHATMIU_FIREBASE_PROJECT_ID;
 if (!projectId) throw new Error('CHATMIU_FIREBASE_PROJECT_ID must be set.');
@@ -34,9 +35,10 @@ async function send(uid, { peer, messageId }) {
   const members = [uid, peer].sort();
   const chat = db.collection('demoChats').doc(members.join('_'));
   const message = chat.collection('messages').doc(messageId);
-  const [thread, saved, profile, moderation, outgoingBlock, incomingBlock] = await db.getAll(
+  const [thread, saved, profile, moderation, outgoingBlock, incomingBlock, mute] = await db.getAll(
     chat, message, db.doc(`users/${peer}`), db.doc(`accountModeration/${peer}`),
     db.doc(`demoChatBlocks/${uid}/peers/${peer}`), db.doc(`demoChatBlocks/${peer}/peers/${uid}`),
+    chatMute(db, peer, uid),
   );
   const storedMembers = thread.get('members');
   const age = Date.now() - (saved.get('createdAt')?.toMillis() ?? 0);
@@ -44,7 +46,7 @@ async function send(uid, { peer, messageId }) {
       !members.every((member, index) => storedMembers[index] === member) ||
       saved.get('senderUid') !== uid || saved.get('recipientUid') !== peer ||
       age > 5 * 60_000 || age < -30_000) return 404;
-  if (!profile.exists || profile.get('notifications_messages') === false ||
+  if (!profile.exists || mute.exists || profile.get('notifications_messages') === false ||
       moderation.get('suspended') === true || outgoingBlock.exists || incomingBlock.exists) return 204;
 
   const snapshot = await installations.where('uid', '==', peer).limit(50).get();
@@ -93,6 +95,8 @@ async function send(uid, { peer, messageId }) {
 const routes = new Map([
   ['/devices', register],
   ['/chat-calls', chatCalls(db, getMessaging(app), installations)],
+  ['/chat-preferences', chatPreferences(db)],
+  ['/chat-message-edit', editChatMessage(db)],
   ['/messages', send],
   ['/gifts', (uid, data) => sendChatGift(db, () => FieldValue.serverTimestamp(), uid, data)],
 ]);
@@ -119,16 +123,19 @@ const server = createServer(async (request, response) => {
     return;
   }
 
-  let body = '';
+  const chunks = [];
+  let size = 0;
+  const limit = request.url === '/chat-message-edit' ? 50_000 : 4096;
   try {
     for await (const chunk of request) {
-      body += chunk.toString();
-      if (body.length > 4096) {
+      size += chunk.length;
+      if (size > limit) {
         response.writeHead(413).end();
         return;
       }
+      chunks.push(chunk);
     }
-    const data = JSON.parse(body);
+    const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     if (data == null || typeof data !== 'object' || Array.isArray(data)) {
       response.writeHead(400).end();
       return;

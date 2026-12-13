@@ -15,14 +15,14 @@ function writeCallEvent(transaction, thread, id, call, event, now, actor) {
     Math.floor(seconds / 60),
     String(seconds % 60).padStart(2, '0'),
   ].join(':');
-  const ended = event === 'ended';
-  const text = ended
-    ? `${label} sona erdi · ${duration}`
+  const text = event === 'ended' ? `${label} sona erdi · ${duration}`
+    : event === 'missed' ? `Cevapsız ${label.toLocaleLowerCase('tr')}`
     : `${label} başladı`;
-  transaction.create(thread.collection('messages').doc(`call_${id}_${event}`), {
+  transaction.create(thread.collection('messages').doc(`call_${id}_${event === 'missed' ? `missed_${call.mode}` : event}`), {
     senderUid: actor,
     recipientUid: actor === call.caller ? call.callee : call.caller,
     text,
+    callEvent: event === 'missed' ? `missed_${call.mode}` : event,
     createdAt: FieldValue.serverTimestamp(),
   });
 }
@@ -35,6 +35,45 @@ export function chatCalls(db, messaging, installations, env = process.env) {
   const rooms = configured ? new RoomServiceClient(url.replace(/^wss:/, 'https:'), key, secret) : null;
   const calls = db.collection('chatmiuDirectCalls');
   const locks = db.collection('chatmiuDirectCallLocks');
+  const pending = db.collection('chatmiuPendingCallInvites');
+  let sweeping = false;
+
+  async function expireInvite(transaction, ref, call, now) {
+    const thread = await allowed(transaction, call.caller, call.callee);
+    transaction.update(ref, { state: 'expired' });
+    transaction.delete(pending.doc(ref.id));
+    if (thread) writeCallEvent(transaction, thread, ref.id, call, 'missed', now, call.caller);
+  }
+
+  async function sweepExpired() {
+    if (sweeping) return;
+    sweeping = true;
+    try {
+      const now = Date.now();
+      const due = await pending.where('expiresAt', '<=', now).orderBy('expiresAt').limit(30).get();
+      const results = await Promise.allSettled(due.docs.map(doc => db.runTransaction(async transaction => {
+        const ref = calls.doc(doc.id);
+        const call = (await transaction.get(ref)).data();
+        if (call?.state === 'ringing' && call.expiresAt <= now) {
+          await expireInvite(transaction, ref, call, now);
+        } else if (call?.state !== 'ringing') {
+          transaction.delete(doc.ref);
+        }
+      })));
+      if (results.some(result => result.status === 'rejected')) {
+        console.warn('Some expired chat invitations could not be recorded.');
+      }
+    } catch (error) {
+      console.warn('Chat invitation sweep failed:', error?.code ?? 'unknown');
+    } finally {
+      sweeping = false;
+    }
+  }
+
+  if (configured) {
+    void sweepExpired();
+    setInterval(() => void sweepExpired(), 15_000).unref();
+  }
 
   async function allowed(transaction, caller, callee) {
     const members = [caller, callee].sort();
@@ -82,6 +121,7 @@ export function chatCalls(db, messaging, installations, env = process.env) {
       if (existing.some(lock => lock.get('expiresAt') > now) ||
           existing[0].get('nextInviteAt') > now) return 409;
       transaction.create(ref, call);
+      transaction.create(pending.doc(ref.id), { expiresAt: call.expiresAt });
       for (const lock of [callerLock, calleeLock]) {
         transaction.set(lock, {
           callId: ref.id,
@@ -126,7 +166,12 @@ export function chatCalls(db, messaging, installations, env = process.env) {
       if (!call || (uid !== call.caller && uid !== call.callee)) return 404;
       const now = Date.now();
       const state = stateOf(call, now);
-      if (closed.has(state)) return { status: 200, ...details(id, call, state, uid) };
+      if (closed.has(state)) {
+        if (state === 'expired' && call.state === 'ringing') {
+          await expireInvite(transaction, ref, call, now);
+        }
+        return { status: 200, ...details(id, call, state, uid) };
+      }
       const thread = await allowed(transaction, call.caller, call.callee);
       if (!thread) return 403;
       const sessionDevice = uid === call.caller ? call.callerDevice : call.calleeDevice;
@@ -149,10 +194,13 @@ export function chatCalls(db, messaging, installations, env = process.env) {
         expiresAt,
         ...(action === 'accept' ? { calleeDevice: device, acceptedAt: now } : {}),
       });
+      if (state === 'ringing') transaction.delete(pending.doc(id));
       if (nextState === 'accepted') {
         writeCallEvent(transaction, thread, id, call, 'started', now, uid);
       } else if (nextState === 'ended' && state === 'accepted') {
         writeCallEvent(transaction, thread, id, call, 'ended', now, uid);
+      } else if (nextState === 'ended' && uid === call.caller && state === 'ringing') {
+        writeCallEvent(transaction, thread, id, call, 'missed', now, uid);
       }
       for (const lock of snapshots) {
         if (lock.get('callId') === id) transaction.update(lock.ref, { expiresAt });
