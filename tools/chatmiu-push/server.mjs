@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { applicationDefault, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
@@ -100,7 +101,12 @@ const server = createServer(async (request, response) => {
     return;
   }
   const token = /^Bearer (\S+)$/.exec(request.headers.authorization ?? '')?.[1];
-  const identity = token ? await getAuth(app).verifyIdToken(token, true).catch(() => null) : null;
+  const identity = token ? await getAuth(app).verifyIdToken(token, true).catch(error => {
+    const code = typeof error?.code === 'string' && /^[a-zA-Z0-9/_-]{1,80}$/.test(error.code)
+      ? error.code : 'unknown';
+    console.warn('Push authentication rejected:', code);
+    return null;
+  }) : null;
   if (!identity || !uidPattern.test(identity.uid)) {
     response.writeHead(401).end();
     return;
@@ -125,4 +131,7 @@ const server = createServer(async (request, response) => {
     response.writeHead(error instanceof SyntaxError ? 400 : 503).end();
   }
 });
-server.listen(Number(process.env.PORT ?? 8080), '0.0.0.0');
+server.listen(Number(process.env.PORT ?? 8080), '0.0.0.0', () => {
+  const credentials = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+  console.info('Push service ready. Credential file available:', Boolean(credentials && existsSync(credentials)));
+});
