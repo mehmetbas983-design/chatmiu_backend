@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { FieldValue } from 'firebase-admin/firestore';
 import { AccessToken, RoomServiceClient, TrackSource } from 'livekit-server-sdk';
 
 const invitationMs = 45_000;
@@ -6,6 +7,25 @@ const callMs = 2 * 60 * 60_000;
 const uidPattern = /^[a-zA-Z0-9-]{1,128}$/;
 const idPattern = /^[a-f0-9-]{36}$/;
 const closed = new Set(['declined', 'ended', 'expired']);
+
+function writeCallEvent(transaction, thread, id, call, event, now, actor) {
+  const label = call.mode === 'video' ? 'Görüntülü arama' : 'Sesli arama';
+  const seconds = Math.max(0, Math.floor((now - (call.acceptedAt ?? now)) / 1000));
+  const duration = [
+    Math.floor(seconds / 60),
+    String(seconds % 60).padStart(2, '0'),
+  ].join(':');
+  const ended = event === 'ended';
+  const text = ended
+    ? `${label} sona erdi · ${duration}`
+    : `${label} başladı`;
+  transaction.create(thread.collection('messages').doc(`call_${id}_${event}`), {
+    senderUid: actor,
+    recipientUid: actor === call.caller ? call.callee : call.caller,
+    text,
+    createdAt: FieldValue.serverTimestamp(),
+  });
+}
 
 export function chatCalls(db, messaging, installations, env = process.env) {
   const url = env.CHATMIU_CHAT_LIVEKIT_URL;
@@ -40,8 +60,9 @@ export function chatCalls(db, messaging, installations, env = process.env) {
     return call.state;
   }
 
-  function details(id, call, state) {
-    return { id, mode: call.mode, state, expiresAt: call.expiresAt };
+  function details(id, call, state, viewer) {
+    const peer = viewer === call.caller ? call.callee : call.caller;
+    return { id, mode: call.mode, state, expiresAt: call.expiresAt, peer };
   }
 
   async function start(uid, { peer, mode, device }) {
@@ -68,7 +89,7 @@ export function chatCalls(db, messaging, installations, env = process.env) {
           ...(lock === callerLock ? { nextInviteAt: now + 20_000 } : {}),
         }, { merge: true });
       }
-      return { status: 201, ...details(ref.id, call, call.state) };
+      return { status: 201, ...details(ref.id, call, call.state, uid) };
     });
     if (result.status === 201) {
       try {
@@ -105,12 +126,13 @@ export function chatCalls(db, messaging, installations, env = process.env) {
       if (!call || (uid !== call.caller && uid !== call.callee)) return 404;
       const now = Date.now();
       const state = stateOf(call, now);
-      if (closed.has(state)) return { status: 200, ...details(id, call, state) };
-      if (!(await allowed(transaction, call.caller, call.callee))) return 403;
+      if (closed.has(state)) return { status: 200, ...details(id, call, state, uid) };
+      const thread = await allowed(transaction, call.caller, call.callee);
+      if (!thread) return 403;
       const sessionDevice = uid === call.caller ? call.callerDevice : call.calleeDevice;
       if (action === 'status') {
         if (state === 'accepted' && sessionDevice !== device) return 409;
-        return { status: 200, ...details(id, call, state) };
+        return { status: 200, ...details(id, call, state, uid) };
       }
       if ((uid === call.caller || state === 'accepted') && sessionDevice !== device) return 403;
       if (action === 'token') {
@@ -125,14 +147,19 @@ export function chatCalls(db, messaging, installations, env = process.env) {
       transaction.update(ref, {
         state: nextState,
         expiresAt,
-        ...(action === 'accept' ? { calleeDevice: device } : {}),
+        ...(action === 'accept' ? { calleeDevice: device, acceptedAt: now } : {}),
       });
+      if (nextState === 'accepted') {
+        writeCallEvent(transaction, thread, id, call, 'started', now, uid);
+      } else if (nextState === 'ended' && state === 'accepted') {
+        writeCallEvent(transaction, thread, id, call, 'ended', now, uid);
+      }
       for (const lock of snapshots) {
         if (lock.get('callId') === id) transaction.update(lock.ref, { expiresAt });
       }
       return {
         status: 200,
-        ...details(id, { ...call, expiresAt }, nextState),
+        ...details(id, { ...call, expiresAt }, nextState, uid),
         closeRoom: state === 'accepted' && nextState === 'ended',
       };
     });
