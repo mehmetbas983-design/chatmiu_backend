@@ -7,7 +7,7 @@ import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
 import { sendChatGift } from './chat_gifts.mjs';
 import { chatCalls } from './chat_calls.mjs';
-import { chatMute, chatPreferences, editChatMessage } from './chat_preferences.mjs';
+import { chatMute, chatPreferences, editChatMessage, reactToChatMessage } from './chat_preferences.mjs';
 
 const projectId = process.env.CHATMIU_FIREBASE_PROJECT_ID;
 if (!projectId) throw new Error('CHATMIU_FIREBASE_PROJECT_ID must be set.');
@@ -97,6 +97,7 @@ const routes = new Map([
   ['/chat-calls', chatCalls(db, getMessaging(app), installations)],
   ['/chat-preferences', chatPreferences(db)],
   ['/chat-message-edit', editChatMessage(db)],
+  ['/chat-message-reaction', reactToChatMessage(db)],
   ['/messages', send],
   ['/gifts', (uid, data) => sendChatGift(db, () => FieldValue.serverTimestamp(), uid, data)],
 ]);

@@ -39,6 +39,38 @@ export function chatPreferences(db) {
   };
 }
 
+const reactionChoices = new Set(['❤️', '👍', '😂', '😮', '😢', '🙏']);
+
+export function reactToChatMessage(db) {
+  return async (uid, { peer, messageId, reaction }) => {
+    if (!validPeer(uid, peer) || typeof messageId !== 'string' ||
+        !messagePattern.test(messageId) || (reaction !== '' && !reactionChoices.has(reaction))) return 400;
+    const thread = threadFor(db, uid, peer);
+    const message = thread.collection('messages').doc(messageId);
+    return db.runTransaction(async tx => {
+      const [chat, saved, moderation, outgoing, incoming] = await tx.getAll(
+        thread, message, db.doc(`accountModeration/${uid}`),
+        db.doc(`demoChatBlocks/${uid}/peers/${peer}`),
+        db.doc(`demoChatBlocks/${peer}/peers/${uid}`),
+      );
+      if (!belongsTo(chat, uid, peer) || !saved.get('createdAt') ||
+          ![uid, peer].includes(saved.get('senderUid')) ||
+          ![uid, peer].includes(saved.get('recipientUid')) ||
+          saved.get('senderUid') === saved.get('recipientUid') ||
+          saved.get('callEvent') != null) return 404;
+      if (moderation.get('suspended') === true || outgoing.exists || incoming.exists) return 403;
+      const stored = saved.get('reactions');
+      const reactions = Object.fromEntries([uid, peer]
+        .filter(member => reactionChoices.has(stored?.[member]))
+        .map(member => [member, stored[member]]));
+      if (reaction === '') delete reactions[uid];
+      else reactions[uid] = reaction;
+      tx.update(message, { reactions });
+      return 204;
+    });
+  };
+}
+
 function isPlainText(text) {
   return typeof text === 'string' && text.trim().length > 0 && [...text].length <= 2000 &&
     !text.startsWith('🖼️ Görsel|') && !text.startsWith('🎤') &&
