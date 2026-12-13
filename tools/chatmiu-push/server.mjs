@@ -7,6 +7,7 @@ import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
 import { sendChatGift } from './chat_gifts.mjs';
 import { chatCalls } from './chat_calls.mjs';
+import { sendChatVoice } from './chat_voice.mjs';
 import { chatMute, chatPreferences, editChatMessage, reactToChatMessage } from './chat_preferences.mjs';
 
 const projectId = process.env.CHATMIU_FIREBASE_PROJECT_ID;
@@ -97,6 +98,7 @@ const routes = new Map([
   ['/chat-calls', chatCalls(db, getMessaging(app), installations)],
   ['/chat-preferences', chatPreferences(db)],
   ['/chat-message-edit', editChatMessage(db)],
+  ['/chat-voice', sendChatVoice(db)],
   ['/chat-message-reaction', reactToChatMessage(db)],
   ['/messages', send],
   ['/gifts', (uid, data) => sendChatGift(db, () => FieldValue.serverTimestamp(), uid, data)],
@@ -126,7 +128,8 @@ const server = createServer(async (request, response) => {
 
   const chunks = [];
   let size = 0;
-  const limit = request.url === '/chat-message-edit' ? 50_000 : 4096;
+  const limit = request.url === '/chat-voice' ? 960_000
+    : request.url === '/chat-message-edit' ? 50_000 : 4096;
   try {
     for await (const chunk of request) {
       size += chunk.length;
