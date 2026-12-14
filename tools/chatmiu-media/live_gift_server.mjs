@@ -90,13 +90,24 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const projectId = process.env.CHATMIU_FIREBASE_PROJECT_ID;
   if (!projectId) throw new Error('CHATMIU_FIREBASE_PROJECT_ID is required');
   const credentialsPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
-  let credential = applicationDefault();
-  if (credentialsPath) {
-    const file = JSON.parse(await readFile(credentialsPath, 'utf8'));
-    if (file.type !== 'service_account' || file.project_id !== projectId) {
-      throw new Error('Hediye servisi hizmet hesabı bu Firebase projesine ait olmalı.');
+  let credential;
+  try {
+    if (credentialsPath) {
+      if (credentialsPath.length > 512 || /[\r\n{}]/.test(credentialsPath)) {
+        throw new Error('invalid-credential-path');
+      }
+      const file = JSON.parse(await readFile(credentialsPath, 'utf8'));
+      if (file.type !== 'service_account' || file.project_id !== projectId) {
+        throw new Error('invalid-service-account');
+      }
+      credential = cert(file);
+    } else {
+      credential = applicationDefault();
     }
-    credential = cert(file);
+  } catch {
+    // File errors can include the supplied path, and a misconfigured path may contain a secret.
+    console.error('Live gifts startup: set GOOGLE_APPLICATION_CREDENTIALS to the service account file path.');
+    process.exit(1);
   }
 
   const app = initializeApp({ projectId, credential });
