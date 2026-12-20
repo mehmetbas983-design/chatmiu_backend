@@ -27,6 +27,26 @@ function writeCallEvent(transaction, thread, id, call, event, now, actor) {
   });
 }
 
+const videoCallBody = new Map([
+  ['tr', 'Gelen görüntülü arama'],
+  ['en', 'Incoming video call'],
+  ['de', 'Eingehender Videoanruf'],
+  ['fr', 'Appel vidéo entrant'],
+  ['es', 'Videollamada entrante'],
+  ['ar', 'مكالمة فيديو واردة'],
+  ['ru', 'Входящий видеозвонок'],
+]);
+
+const voiceCallBody = new Map([
+  ['tr', 'Gelen sesli arama'],
+  ['en', 'Incoming voice call'],
+  ['de', 'Eingehender Sprachanruf'],
+  ['fr', 'Appel vocal entrant'],
+  ['es', 'Llamada de voz entrante'],
+  ['ar', 'مكالمة صوتية واردة'],
+  ['ru', 'Входящий аудиозвонок'],
+]);
+
 export function chatCalls(db, messaging, installations, env = process.env) {
   const url = env.CHATMIU_CHAT_LIVEKIT_URL;
   const key = env.CHATMIU_CHAT_LIVEKIT_API_KEY;
@@ -134,18 +154,25 @@ export function chatCalls(db, messaging, installations, env = process.env) {
     if (result.status === 201) {
       try {
         const devices = await installations.where('uid', '==', peer).limit(50).get();
-        const tokens = [...new Set(devices.docs.map(device => device.get('token')).filter(token => typeof token === 'string'))];
-        if (tokens.length > 0) {
-          await messaging.sendEachForMulticast({
-            tokens,
-            notification: { title: 'Chatmiu', body: mode === 'video' ? 'Gelen görüntülü arama' : 'Gelen sesli arama' },
+        const byToken = new Map();
+        for (const device of devices.docs) {
+          const token = device.get('token');
+          if (typeof token === 'string' && !byToken.has(token)) {
+            byToken.set(token, device.get('language'));
+          }
+        }
+        if (byToken.size > 0) {
+          const bodies = mode === 'video' ? videoCallBody : voiceCallBody;
+          await messaging.sendEach([...byToken].map(([token, language]) => ({
+            token,
+            notification: { title: 'Chatmiu', body: bodies.get(language) ?? bodies.get('tr') },
             data: { destination: 'chat_call', callId: ref.id },
             android: {
               priority: 'high',
               ttl: invitationMs,
               notification: { channelId: 'chatmiu_chat_calls', tag: ref.id, defaultSound: true },
             },
-          });
+          })));
         }
       } catch (error) {
         console.warn('Chat call notification dispatch failed:', error?.code ?? 'unknown');
