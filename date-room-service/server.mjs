@@ -2,33 +2,13 @@ import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { cert, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import pg from 'pg';
 
-const { DATABASE_URL, FIREBASE_SERVICE_ACCOUNT_JSON, PORT = '10000' } = process.env;
-if (!DATABASE_URL || !FIREBASE_SERVICE_ACCOUNT_JSON) {
-  throw new Error('Configure the Date Room database and Firebase identity verifier.');
+const { FIREBASE_SERVICE_ACCOUNT_JSON, PORT = '10000' } = process.env;
+if (!FIREBASE_SERVICE_ACCOUNT_JSON) {
+  throw new Error('Set FIREBASE_SERVICE_ACCOUNT_JSON for Date Room.');
 }
 initializeApp({ credential: cert(JSON.parse(FIREBASE_SERVICE_ACCOUNT_JSON)) });
-const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 8 });
 const cards = new Set(['Friendship', 'Love', 'Chat', 'Deep Talk', 'Pass the Time', 'Just for Fun']);
-await pool.query(`
-  CREATE TABLE IF NOT EXISTS rooms (
-    id uuid PRIMARY KEY, card text NOT NULL, first_uid text NOT NULL,
-    second_uid text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
-    closed_at timestamptz
-  );
-  CREATE TABLE IF NOT EXISTS queue (
-    uid text PRIMARY KEY, card text NOT NULL, expires_at timestamptz NOT NULL
-  );
-  CREATE TABLE IF NOT EXISTS blocks (
-    uid text NOT NULL, peer text NOT NULL, PRIMARY KEY(uid, peer)
-  );
-  CREATE TABLE IF NOT EXISTS messages (
-    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, room_id uuid NOT NULL REFERENCES rooms(id),
-    uid text NOT NULL, body text NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
-  );
-  CREATE INDEX IF NOT EXISTS messages_room_id ON messages(room_id, id);
-`);
 
 class RequestError extends Error {
   constructor(status, message) {
@@ -57,100 +37,100 @@ async function readJson(request) {
   }
 }
 
-async function transaction(action) {
-  const db = await pool.connect();
-  try {
-    await db.query('BEGIN');
-    // Serialize queue, membership, blocking and writes across service replicas.
-    await db.query('SELECT pg_advisory_xact_lock(651298711)');
-    const result = await action(db);
-    await db.query('COMMIT');
-    return result;
-  } catch (error) {
-    await db.query('ROLLBACK');
-    throw error;
-  } finally {
-    db.release();
+const queue = new Map();
+const rooms = new Map();
+const memberships = new Map();
+const blocks = new Map();
+const roomLifetime = 2 * 60 * 60 * 1000;
+let nextMessageId = 1;
+
+function closeRoom(room) {
+  room.closed = true;
+  for (const uid of room.members) {
+    if (memberships.get(uid) === room.id) memberships.delete(uid);
   }
 }
 
-async function join(uid, card) {
-  if (!cards.has(card)) throw new RequestError(400, 'invalid_card');
-  return transaction(async db => {
-    await db.query('DELETE FROM queue WHERE expires_at <= now()');
-    const existing = await db.query(
-      `SELECT id, card FROM rooms WHERE closed_at IS NULL
-       AND created_at > now() - interval '2 hours'
-       AND (first_uid = $1 OR second_uid = $1) LIMIT 1`, [uid],
-    );
-    if (existing.rowCount) return { state: 'matched', room: existing.rows[0] };
-    const peer = await db.query(
-      `SELECT q.uid FROM queue q WHERE q.card = $1 AND q.uid <> $2
-       AND NOT EXISTS (SELECT 1 FROM blocks b WHERE
-         (b.uid = $2 AND b.peer = q.uid) OR (b.uid = q.uid AND b.peer = $2))
-       ORDER BY random() LIMIT 1`, [card, uid],
-    );
-    if (!peer.rowCount) {
-      await db.query(
-        `INSERT INTO queue(uid, card, expires_at) VALUES ($1, $2, now() + interval '25 seconds')
-         ON CONFLICT(uid) DO UPDATE SET card = EXCLUDED.card, expires_at = EXCLUDED.expires_at`,
-        [uid, card],
-      );
-      return { state: 'waiting' };
+const cleanup = setInterval(() => {
+  const now = Date.now();
+  for (const [uid, entry] of queue) {
+    if (entry.expiresAt <= now) queue.delete(uid);
+  }
+  for (const [id, room] of rooms) {
+    if (room.expiresAt <= now) {
+      closeRoom(room);
+      rooms.delete(id);
     }
-    const other = peer.rows[0].uid;
-    const id = randomUUID();
-    await db.query('INSERT INTO rooms(id, card, first_uid, second_uid) VALUES ($1, $2, $3, $4)',
-      [id, card, uid, other]);
-    await db.query('DELETE FROM queue WHERE uid IN ($1, $2)', [uid, other]);
-    return { state: 'matched', room: { id, card } };
-  });
+  }
+}, 30_000);
+cleanup.unref();
+
+function join(uid, card) {
+  if (!cards.has(card)) throw new RequestError(400, 'invalid_card');
+  const now = Date.now();
+  const existing = rooms.get(memberships.get(uid));
+  if (existing && existing.expiresAt > now) {
+    return { state: 'matched', room: { id: existing.id, card: existing.card } };
+  }
+  if (existing) closeRoom(existing);
+  const peers = [];
+  for (const [peer, entry] of queue) {
+    if (entry.expiresAt <= now) {
+      queue.delete(peer);
+    } else if (uid !== peer && entry.card === card &&
+        !blocks.get(uid)?.has(peer) && !blocks.get(peer)?.has(uid)) {
+      peers.push(peer);
+    }
+  }
+  if (!peers.length) {
+    queue.set(uid, { card, expiresAt: now + 25_000 });
+    return { state: 'waiting' };
+  }
+  const peer = peers[Math.floor(Math.random() * peers.length)];
+  const id = randomUUID();
+  rooms.set(id, { id, card, members: [uid, peer], expiresAt: now + roomLifetime, messages: [] });
+  memberships.set(uid, id);
+  memberships.set(peer, id);
+  queue.delete(uid);
+  queue.delete(peer);
+  return { state: 'matched', room: { id, card } };
 }
 
-async function roomAction(uid, roomId, action, method, body, url) {
-  return transaction(async db => {
-    const result = await db.query(
-      `SELECT first_uid, second_uid, closed_at, created_at <= now() - interval '2 hours' AS expired
-       FROM rooms WHERE id = $1 AND (first_uid = $2 OR second_uid = $2)`, [roomId, uid],
-    );
-    const room = result.rows[0];
-    if (!room) throw new RequestError(404, 'room_not_found');
-    if (action === 'leave' || action === 'block') {
-      if (method !== 'POST') throw new RequestError(405, 'method_not_allowed');
-      if (action === 'block') {
-        const peer = uid === room.first_uid ? room.second_uid : room.first_uid;
-        await db.query('INSERT INTO blocks(uid, peer) VALUES ($1, $2) ON CONFLICT DO NOTHING', [uid, peer]);
-      }
-      await db.query('UPDATE rooms SET closed_at = now() WHERE id = $1 AND closed_at IS NULL', [roomId]);
-      return { state: 'closed' };
-    }
-    if (room.closed_at || room.expired) throw new RequestError(410, 'room_closed');
-    if (method === 'GET') {
-      const after = url.searchParams.get('after') ?? '0';
-      if (!/^\d{1,18}$/.test(after)) throw new RequestError(400, 'invalid_cursor');
-      const messages = await db.query(
-        `SELECT id, body, created_at, uid = $3 AS mine FROM messages
-         WHERE room_id = $1 AND id > $2 ORDER BY id LIMIT 100`, [roomId, after, uid],
-      );
-      return { messages: messages.rows };
-    }
+function roomAction(uid, roomId, action, method, body, url) {
+  const room = rooms.get(roomId);
+  if (!room?.members.includes(uid)) throw new RequestError(404, 'room_not_found');
+  if (action === 'leave' || action === 'block') {
     if (method !== 'POST') throw new RequestError(405, 'method_not_allowed');
-    const content = typeof body.text === 'string' ? body.text.trim() : '';
-    if (!content || content.length > 500) throw new RequestError(400, 'invalid_message');
-    const recent = await db.query(
-      `SELECT count(*)::int AS count, coalesce(bool_or(body = $3), false) AS duplicate
-       FROM messages WHERE room_id = $1 AND uid = $2 AND created_at > now() - interval '8 seconds'`,
-      [roomId, uid, content],
-    );
-    if (recent.rows[0].count >= 4 || recent.rows[0].duplicate) {
-      throw new RequestError(429, 'slow_down');
+    if (action === 'block') {
+      const peer = room.members.find(member => member !== uid);
+      if (!blocks.has(uid)) blocks.set(uid, new Set());
+      blocks.get(uid).add(peer);
     }
-    const message = await db.query(
-      'INSERT INTO messages(room_id, uid, body) VALUES ($1, $2, $3) RETURNING id, body, created_at, true AS mine',
-      [roomId, uid, content],
-    );
-    return { message: message.rows[0] };
+    closeRoom(room);
+    return { state: 'closed' };
+  }
+  if (room.closed || room.expiresAt <= Date.now()) throw new RequestError(410, 'room_closed');
+  const present = message => ({
+    id: String(message.id), body: message.body, created_at: message.createdAt,
+    mine: message.uid === uid,
   });
+  if (method === 'GET') {
+    const after = Number(url.searchParams.get('after') ?? '0');
+    if (!Number.isSafeInteger(after) || after < 0) throw new RequestError(400, 'invalid_cursor');
+    return { messages: room.messages.filter(message => message.id > after).slice(0, 100).map(present) };
+  }
+  if (method !== 'POST') throw new RequestError(405, 'method_not_allowed');
+  const content = typeof body.text === 'string' ? body.text.trim() : '';
+  if (!content || content.length > 500) throw new RequestError(400, 'invalid_message');
+  const now = Date.now();
+  const recent = room.messages.filter(message => message.uid === uid && now - message.time < 8000);
+  if (recent.length >= 4 || recent.some(message => message.body === content)) {
+    throw new RequestError(429, 'slow_down');
+  }
+  const message = { id: nextMessageId++, uid, body: content, time: now, createdAt: new Date(now).toISOString() };
+  room.messages.push(message);
+  if (room.messages.length > 500) room.messages.shift();
+  return { message: present(message) };
 }
 
 const server = createServer(async (request, response) => {
@@ -160,7 +140,6 @@ const server = createServer(async (request, response) => {
     const url = new URL(request.url, 'http://localhost');
     const method = request.method;
     if (url.pathname === '/health' && method === 'GET') {
-      await pool.query('SELECT 1');
       response.end(JSON.stringify({ status: 'ok' }));
       return;
     }
@@ -173,7 +152,7 @@ const server = createServer(async (request, response) => {
     if (url.pathname === '/queue' && method === 'POST') {
       result = await join(uid, (await readJson(request)).card);
     } else if (url.pathname === '/queue' && method === 'DELETE') {
-      await transaction(db => db.query('DELETE FROM queue WHERE uid = $1', [uid]));
+      queue.delete(uid);
       result = { state: 'cancelled' };
     } else {
       const route = url.pathname.match(/^\/rooms\/([0-9a-f-]{36})\/(messages|leave|block)$/);
@@ -181,7 +160,7 @@ const server = createServer(async (request, response) => {
         throw new RequestError(404, 'not_found');
       }
       const body = method === 'POST' && route[2] === 'messages' ? await readJson(request) : {};
-      result = await roomAction(uid, route[1], route[2], method, body, url);
+      result = roomAction(uid, route[1], route[2], method, body, url);
     }
     response.end(JSON.stringify(result));
   } catch (error) {
