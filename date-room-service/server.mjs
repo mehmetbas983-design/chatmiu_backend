@@ -2,7 +2,6 @@ import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { cert, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { getFirestore } from 'firebase-admin/firestore';
 
 const { FIREBASE_SERVICE_ACCOUNT_JSON, PORT = '10000' } = process.env;
 if (!FIREBASE_SERVICE_ACCOUNT_JSON) {
@@ -66,9 +65,25 @@ const cleanup = setInterval(() => {
 }, 30_000);
 cleanup.unref();
 
-async function declaredGender(uid) {
-  const profile = await getFirestore().collection('users').doc(uid).get();
-  const gender = profile.get('declaredGender');
+async function declaredGender(identity, token) {
+  const projectId = encodeURIComponent(identity.aud);
+  const uid = encodeURIComponent(identity.uid);
+  const profileUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/users/${uid}?mask.fieldPaths=declaredGender`;
+  // The verified user's token keeps this read subject to the existing profile rules.
+  const response = await fetch(profileUrl, {
+    headers: { Authorization: `Bearer ${token}` },
+    redirect: 'error',
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    if (response.status === 404) throw new RequestError(403, 'gender_required');
+    if (response.status === 401) throw new RequestError(401, 'invalid_identity');
+    if (response.status === 403) throw new RequestError(403, 'profile_access_denied');
+    throw new RequestError(503, 'profile_unavailable');
+  }
+  const profile = await response.json();
+  const gender = profile.fields?.declaredGender?.stringValue;
   if (gender !== 'female' && gender !== 'male') {
     throw new RequestError(403, 'gender_required');
   }
@@ -152,7 +167,11 @@ const server = createServer(async (request, response) => {
     const url = new URL(request.url, 'http://localhost');
     const method = request.method;
     if (url.pathname === '/health' && method === 'GET') {
-      response.end(JSON.stringify({ status: 'ok', matching: 'same-card-opposite-gender' }));
+      response.end(JSON.stringify({
+        status: 'ok',
+        matching: 'same-card-opposite-gender',
+        profileLookup: 'authenticated-user',
+      }));
       return;
     }
     const token = request.headers.authorization?.match(/^Bearer (\S+)$/)?.[1];
@@ -163,7 +182,7 @@ const server = createServer(async (request, response) => {
     let result;
     if (url.pathname === '/queue' && method === 'POST') {
       const { card } = await readJson(request);
-      result = join(uid, card, await declaredGender(uid));
+      result = join(uid, card, await declaredGender(identity, token));
     } else if (url.pathname === '/queue' && method === 'DELETE') {
       queue.delete(uid);
       result = { state: 'cancelled' };
