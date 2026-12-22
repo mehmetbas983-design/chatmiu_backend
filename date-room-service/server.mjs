@@ -2,6 +2,18 @@ import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { cert, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import {
+  activeAdmission,
+  admissionStatus,
+  BillingError,
+  billingConfigured,
+  cancelAdmission,
+  closePaidRoom,
+  openAdmission,
+  readPaidRoom,
+  selectCard,
+  settlePair,
+} from './billing.mjs';
 
 const { FIREBASE_SERVICE_ACCOUNT_JSON, PORT = '10000' } = process.env;
 if (!FIREBASE_SERVICE_ACCOUNT_JSON) {
@@ -38,11 +50,13 @@ async function readJson(request) {
 }
 
 const queue = new Map();
+const paidQueue = new Map();
 const rooms = new Map();
 const memberships = new Map();
 const blocks = new Map();
 const roomLifetime = 2 * 60 * 60 * 1000;
 let nextMessageId = 1;
+let billingReady = false;
 
 function closeRoom(room) {
   room.closed = true;
@@ -53,8 +67,10 @@ function closeRoom(room) {
 
 const cleanup = setInterval(() => {
   const now = Date.now();
-  for (const [uid, entry] of queue) {
-    if (entry.expiresAt <= now) queue.delete(uid);
+  for (const pending of [queue, paidQueue]) {
+    for (const [uid, entry] of pending) {
+      if (entry.expiresAt <= now) pending.delete(uid);
+    }
   }
   for (const [id, room] of rooms) {
     if (room.expiresAt <= now) {
@@ -90,6 +106,21 @@ async function declaredGender(identity, token) {
   return gender;
 }
 
+function matchingPeers(pending, uid, card, gender, now) {
+  const requiredGender = gender === 'female' ? 'male' : 'female';
+  const peers = [];
+  for (const [peer, entry] of pending) {
+    if (entry.expiresAt <= now) {
+      pending.delete(peer);
+    } else if (uid !== peer && entry.card === card &&
+        entry.gender === requiredGender &&
+        !blocks.get(uid)?.has(peer) && !blocks.get(peer)?.has(uid)) {
+      peers.push([peer, entry]);
+    }
+  }
+  return peers;
+}
+
 function join(uid, card, gender) {
   if (!cards.has(card)) throw new RequestError(400, 'invalid_card');
   const now = Date.now();
@@ -98,22 +129,12 @@ function join(uid, card, gender) {
     return { state: 'matched', room: { id: existing.id, card: existing.card } };
   }
   if (existing) closeRoom(existing);
-  const requiredGender = gender === 'female' ? 'male' : 'female';
-  const peers = [];
-  for (const [peer, entry] of queue) {
-    if (entry.expiresAt <= now) {
-      queue.delete(peer);
-    } else if (uid !== peer && entry.card === card &&
-        entry.gender === requiredGender &&
-        !blocks.get(uid)?.has(peer) && !blocks.get(peer)?.has(uid)) {
-      peers.push(peer);
-    }
-  }
+  const peers = matchingPeers(queue, uid, card, gender, now);
   if (!peers.length) {
     queue.set(uid, { card, gender, expiresAt: now + 25_000 });
     return { state: 'waiting' };
   }
-  const peer = peers[Math.floor(Math.random() * peers.length)];
+  const [peer] = peers[Math.floor(Math.random() * peers.length)];
   const id = randomUUID();
   rooms.set(id, { id, card, members: [uid, peer], expiresAt: now + roomLifetime, messages: [] });
   memberships.set(uid, id);
@@ -123,8 +144,53 @@ function join(uid, card, gender) {
   return { state: 'matched', room: { id, card } };
 }
 
-function roomAction(uid, roomId, action, method, body, url) {
-  const room = rooms.get(roomId);
+async function joinPaid(uid, admissionId, card, identity, token) {
+  if (!cards.has(card)) throw new RequestError(400, 'invalid_card');
+  const admission = await admissionStatus(uid, admissionId);
+  if (admission.state === 'matched') {
+    return { state: 'matched', room: { id: admission.roomId } };
+  }
+  if (admission.state !== 'reserved') throw new RequestError(409, 'admission_closed');
+
+  const gender = await declaredGender(identity, token);
+  const selection = await selectCard(uid, admissionId, card, gender);
+  if (selection.state === 'matched') {
+    return { state: 'matched', room: { id: selection.roomId } };
+  }
+  const now = Date.now();
+  const peers = matchingPeers(paidQueue, uid, card, gender, now);
+  if (peers.length) {
+    const [peer, entry] = peers[Math.floor(Math.random() * peers.length)];
+    const id = randomUUID();
+    const room = { id, card, members: [uid, peer], expiresAt: now + roomLifetime, closed: false };
+    const result = await settlePair(uid, admissionId, peer, entry.admissionId, room);
+    if (result.own === 'matched') {
+      if (result.roomId === id) {
+        rooms.set(id, { ...room, paid: true, messages: [] });
+      }
+      if (paidQueue.get(peer) === entry) paidQueue.delete(peer);
+      if (paidQueue.get(uid)?.admissionId === admissionId) paidQueue.delete(uid);
+      return { state: 'matched', room: { id: result.roomId } };
+    }
+    if (result.own !== 'reserved') throw new RequestError(409, 'admission_closed');
+    if (result.other !== 'reserved' && paidQueue.get(peer) === entry) {
+      paidQueue.delete(peer);
+    }
+  }
+
+  paidQueue.set(uid, { card, gender, admissionId, expiresAt: now + 25_000 });
+  return { state: 'waiting' };
+}
+
+async function roomAction(uid, roomId, action, method, body, url) {
+  let room = rooms.get(roomId);
+  if (!room && billingConfigured) {
+    const persisted = await readPaidRoom(roomId);
+    if (persisted?.members.includes(uid)) {
+      room = { ...persisted, paid: true, messages: [] };
+      rooms.set(roomId, room);
+    }
+  }
   if (!room?.members.includes(uid)) throw new RequestError(404, 'room_not_found');
   if (action === 'leave' || action === 'block') {
     if (method !== 'POST') throw new RequestError(405, 'method_not_allowed');
@@ -133,6 +199,7 @@ function roomAction(uid, roomId, action, method, body, url) {
       if (!blocks.has(uid)) blocks.set(uid, new Set());
       blocks.get(uid).add(peer);
     }
+    if (room.paid) await closePaidRoom(roomId);
     closeRoom(room);
     return { state: 'closed' };
   }
@@ -171,6 +238,7 @@ const server = createServer(async (request, response) => {
         status: 'ok',
         matching: 'same-card-opposite-gender',
         profileLookup: 'authenticated-user',
+        ...(billingReady ? { billing: 'admission-v1' } : {}),
       }));
       return;
     }
@@ -179,8 +247,21 @@ const server = createServer(async (request, response) => {
     const identity = await getAuth().verifyIdToken(token, true).catch(() => null);
     if (!identity) throw new RequestError(401, 'invalid_identity');
     const uid = identity.uid;
+    const admissionRoute = url.pathname.match(/^\/admissions\/([a-zA-Z0-9]{20})(\/queue)?$/);
     let result;
-    if (url.pathname === '/queue' && method === 'POST') {
+    if (url.pathname === '/admissions' && method === 'POST') {
+      const { id } = await readJson(request);
+      result = await openAdmission(uid, id);
+    } else if (url.pathname === '/admissions/active' && method === 'GET') {
+      result = await activeAdmission(uid);
+    } else if (admissionRoute?.[2] && method === 'POST') {
+      const { card } = await readJson(request);
+      result = await joinPaid(uid, admissionRoute[1], card, identity, token);
+    } else if (admissionRoute && !admissionRoute[2] && method === 'DELETE') {
+      const id = admissionRoute[1];
+      result = await cancelAdmission(uid, id);
+      if (paidQueue.get(uid)?.admissionId === id) paidQueue.delete(uid);
+    } else if (url.pathname === '/queue' && method === 'POST') {
       const { card } = await readJson(request);
       result = join(uid, card, await declaredGender(identity, token));
     } else if (url.pathname === '/queue' && method === 'DELETE') {
@@ -192,13 +273,25 @@ const server = createServer(async (request, response) => {
         throw new RequestError(404, 'not_found');
       }
       const body = method === 'POST' && route[2] === 'messages' ? await readJson(request) : {};
-      result = roomAction(uid, route[1], route[2], method, body, url);
+      result = await roomAction(uid, route[1], route[2], method, body, url);
     }
     response.end(JSON.stringify(result));
   } catch (error) {
-    response.statusCode = error instanceof RequestError ? error.status : 500;
+    response.statusCode = error instanceof RequestError || error instanceof BillingError ? error.status : 500;
     if (response.statusCode === 500) console.error('Date Room request failed', error.code ?? error.name);
     response.end(JSON.stringify({ error: response.statusCode === 500 ? 'internal_error' : error.message }));
   }
 });
 server.listen(Number(PORT), '0.0.0.0');
+
+async function checkBillingAccess() {
+  if (!billingConfigured) return;
+  try {
+    await activeAdmission('date-room-billing-readiness');
+    billingReady = true;
+  } catch (error) {
+    console.error('Date Room billing check failed', error.code ?? error.name);
+    setTimeout(checkBillingAccess, 30_000).unref();
+  }
+}
+void checkBillingAccess();
