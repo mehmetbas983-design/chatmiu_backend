@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { cert, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import { getFirestore } from 'firebase-admin/firestore';
 
 const { FIREBASE_SERVICE_ACCOUNT_JSON, PORT = '10000' } = process.env;
 if (!FIREBASE_SERVICE_ACCOUNT_JSON) {
@@ -65,7 +66,16 @@ const cleanup = setInterval(() => {
 }, 30_000);
 cleanup.unref();
 
-function join(uid, card) {
+async function declaredGender(uid) {
+  const profile = await getFirestore().collection('users').doc(uid).get();
+  const gender = profile.get('declaredGender');
+  if (gender !== 'female' && gender !== 'male') {
+    throw new RequestError(403, 'gender_required');
+  }
+  return gender;
+}
+
+function join(uid, card, gender) {
   if (!cards.has(card)) throw new RequestError(400, 'invalid_card');
   const now = Date.now();
   const existing = rooms.get(memberships.get(uid));
@@ -73,17 +83,19 @@ function join(uid, card) {
     return { state: 'matched', room: { id: existing.id, card: existing.card } };
   }
   if (existing) closeRoom(existing);
+  const requiredGender = gender === 'female' ? 'male' : 'female';
   const peers = [];
   for (const [peer, entry] of queue) {
     if (entry.expiresAt <= now) {
       queue.delete(peer);
     } else if (uid !== peer && entry.card === card &&
+        entry.gender === requiredGender &&
         !blocks.get(uid)?.has(peer) && !blocks.get(peer)?.has(uid)) {
       peers.push(peer);
     }
   }
   if (!peers.length) {
-    queue.set(uid, { card, expiresAt: now + 25_000 });
+    queue.set(uid, { card, gender, expiresAt: now + 25_000 });
     return { state: 'waiting' };
   }
   const peer = peers[Math.floor(Math.random() * peers.length)];
@@ -140,7 +152,7 @@ const server = createServer(async (request, response) => {
     const url = new URL(request.url, 'http://localhost');
     const method = request.method;
     if (url.pathname === '/health' && method === 'GET') {
-      response.end(JSON.stringify({ status: 'ok' }));
+      response.end(JSON.stringify({ status: 'ok', matching: 'same-card-opposite-gender' }));
       return;
     }
     const token = request.headers.authorization?.match(/^Bearer (\S+)$/)?.[1];
@@ -150,7 +162,8 @@ const server = createServer(async (request, response) => {
     const uid = identity.uid;
     let result;
     if (url.pathname === '/queue' && method === 'POST') {
-      result = await join(uid, (await readJson(request)).card);
+      const { card } = await readJson(request);
+      result = join(uid, card, await declaredGender(uid));
     } else if (url.pathname === '/queue' && method === 'DELETE') {
       queue.delete(uid);
       result = { state: 'cancelled' };
