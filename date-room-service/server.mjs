@@ -187,7 +187,7 @@ async function roomAction(uid, roomId, action, method, body, url) {
   if (!room && billingConfigured) {
     const persisted = await readPaidRoom(roomId);
     if (persisted?.members.includes(uid)) {
-      room = { ...persisted, paid: true, messages: [] };
+      room = rooms.get(roomId) ?? { ...persisted, paid: true, messages: [] };
       rooms.set(roomId, room);
     }
   }
@@ -203,7 +203,19 @@ async function roomAction(uid, roomId, action, method, body, url) {
     closeRoom(room);
     return { state: 'closed' };
   }
-  if (room.closed || room.expiresAt <= Date.now()) throw new RequestError(410, 'room_closed');
+  const now = Date.now();
+  if (room.closed || room.expiresAt <= now) throw new RequestError(410, 'room_closed');
+  if (action === 'typing') {
+    if (method !== 'POST') throw new RequestError(405, 'method_not_allowed');
+    if (typeof body.typing !== 'boolean') throw new RequestError(400, 'invalid_typing');
+    room.typingUntil ??= new Map();
+    if (body.typing) {
+      room.typingUntil.set(uid, now + 5000);
+    } else {
+      room.typingUntil.delete(uid);
+    }
+    return { state: 'ok' };
+  }
   const present = message => ({
     id: String(message.id), body: message.body, created_at: message.createdAt,
     mine: message.uid === uid,
@@ -211,18 +223,28 @@ async function roomAction(uid, roomId, action, method, body, url) {
   if (method === 'GET') {
     const after = Number(url.searchParams.get('after') ?? '0');
     if (!Number.isSafeInteger(after) || after < 0) throw new RequestError(400, 'invalid_cursor');
-    return { messages: room.messages.filter(message => message.id > after).slice(0, 100).map(present) };
+    const peer = room.members.find(member => member !== uid);
+    return {
+      messages: room.messages.filter(message => message.id > after).slice(0, 100).map(present),
+      peerTyping: (room.typingUntil?.get(peer) ?? 0) > now,
+      ...(peer && room.revealAt <= now ? { peerUid: peer } : {}),
+    };
   }
   if (method !== 'POST') throw new RequestError(405, 'method_not_allowed');
   const content = typeof body.text === 'string' ? body.text.trim() : '';
   if (!content || content.length > 500) throw new RequestError(400, 'invalid_message');
-  const now = Date.now();
   const recent = room.messages.filter(message => message.uid === uid && now - message.time < 8000);
   if (recent.length >= 4 || recent.some(message => message.body === content)) {
     throw new RequestError(429, 'slow_down');
   }
   const message = { id: nextMessageId++, uid, body: content, time: now, createdAt: new Date(now).toISOString() };
   room.messages.push(message);
+  room.typingUntil?.delete(uid);
+  room.messageSenders ??= new Set();
+  room.messageSenders.add(uid);
+  if (room.revealAt === undefined && room.members.every(member => room.messageSenders.has(member))) {
+    room.revealAt = now + 3 * 60_000;
+  }
   if (room.messages.length > 500) room.messages.shift();
   return { message: present(message) };
 }
@@ -238,6 +260,7 @@ const server = createServer(async (request, response) => {
         status: 'ok',
         matching: 'same-card-opposite-gender',
         profileLookup: 'authenticated-user',
+        roomChat: 'typing-and-profile-reveal-v1',
         ...(billingReady ? { billing: 'admission-v1' } : {}),
       }));
       return;
@@ -268,11 +291,12 @@ const server = createServer(async (request, response) => {
       queue.delete(uid);
       result = { state: 'cancelled' };
     } else {
-      const route = url.pathname.match(/^\/rooms\/([0-9a-f-]{36})\/(messages|leave|block)$/);
+      const route = url.pathname.match(/^\/rooms\/([0-9a-f-]{36})\/(messages|typing|leave|block)$/);
       if (!route || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(route[1])) {
         throw new RequestError(404, 'not_found');
       }
-      const body = method === 'POST' && route[2] === 'messages' ? await readJson(request) : {};
+      const hasBody = route[2] === 'messages' || route[2] === 'typing';
+      const body = method === 'POST' && hasBody ? await readJson(request) : {};
       result = await roomAction(uid, route[1], route[2], method, body, url);
     }
     response.end(JSON.stringify(result));
