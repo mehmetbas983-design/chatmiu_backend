@@ -14,7 +14,7 @@ export class CoinPurchaseError extends Error {
   }
 }
 
-export function createPlayCoinService({ db, publisher, testUid }) {
+export function createPlayCoinService({ db, publisher }) {
   async function prepare(uid, productId) {
     if (!coinProducts.has(productId)) throw new CoinPurchaseError(400, 'unknown-product');
     const { data } = await publisher.request({
@@ -46,13 +46,13 @@ export function createPlayCoinService({ db, publisher, testUid }) {
         items?.length !== 1 || item.productId !== productId ||
         !Number.isSafeInteger(offer?.quantity) || offer.quantity < 1 ||
         !Number.isSafeInteger(unitCoins * offer.quantity) ||
-        (test && uid !== testUid)) {
+        test) {
       throw new CoinPurchaseError(409, 'unverified-purchase');
     }
     const coins = unitCoins * offer.quantity;
     const key = createHash('sha256').update(token).digest('hex');
     const receipt = db.doc(`chatmiuPlayCoinReceipts/${key}`);
-    const wallet = db.doc(`${test ? 'chatmiuPlayTestWallets' : 'chatmiuWallets'}/${uid}`);
+    const wallet = db.doc(`chatmiuWallets/${uid}`);
     const consumed = offer.consumptionState === 'CONSUMPTION_STATE_CONSUMED';
 
     await db.runTransaction(async tx => {

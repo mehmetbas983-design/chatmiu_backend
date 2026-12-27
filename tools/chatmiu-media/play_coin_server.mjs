@@ -2,9 +2,9 @@ import { createServer } from 'node:http';
 import { applicationDefault, cert, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
-import { GoogleAuth } from 'google-auth-library';
+import { GoogleAuth, OAuth2Client } from 'google-auth-library';
 import { CoinPurchaseError, createPlayCoinService } from './play_coin_purchase.mjs';
-import { playPublisherScope } from './play_subscription.mjs';
+import { createPlayVipService, playAccountId, playPublisherScope, vipProductId } from './play_subscription.mjs';
 
 const firebaseCredentials = process.env.FIREBASE_SERVICE_ACCOUNT
   ? JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT)
@@ -20,9 +20,12 @@ const auth = getAuth(app);
 const publisher = new GoogleAuth({
   credentials: publisherCredentials, scopes: [playPublisherScope],
 });
-const service = createPlayCoinService({
-  db: getFirestore(app), publisher, testUid: process.env.CHATMIU_PLAY_TEST_UID,
-});
+const db = getFirestore(app);
+const service = createPlayCoinService({ db, publisher });
+const vip = createPlayVipService({ db, publisher });
+const pushAuth = new OAuth2Client();
+const pushAudience = process.env.CHATMIU_PLAY_PUSH_AUDIENCE;
+const pushEmail = process.env.CHATMIU_PLAY_PUSH_EMAIL;
 
 const server = createServer(async (request, response) => {
   const send = (status, body) => {
@@ -35,14 +38,24 @@ const server = createServer(async (request, response) => {
   if (request.method === 'GET' && request.url === '/healthz') {
     return send(200, { status: 'ok' });
   }
-  if (request.method !== 'POST' || !['/prepare', '/redeem'].includes(request.url)) {
+  if (request.method !== 'POST' || !['/prepare', '/redeem', '/vip-status', '/play-notifications'].includes(request.url)) {
     return send(404, { error: 'not-found' });
   }
   const bearer = request.headers.authorization;
   if (!bearer?.startsWith('Bearer ')) return send(401, { error: 'auth-required' });
+  const isPush = request.url === '/play-notifications';
   let user;
   try {
-    user = await auth.verifyIdToken(bearer.slice(7), true);
+    if (isPush) {
+      if (!pushAudience || !pushEmail) return send(503, { error: 'push-unavailable' });
+      const ticket = await pushAuth.verifyIdToken({ idToken: bearer.slice(7), audience: pushAudience });
+      const claims = ticket.getPayload();
+      if (claims?.email_verified !== true || claims.email !== pushEmail) {
+        return send(403, { error: 'push-not-authorized' });
+      }
+    } else {
+      user = await auth.verifyIdToken(bearer.slice(7), true);
+    }
   } catch {
     return send(401, { error: 'auth-required' });
   }
@@ -64,6 +77,28 @@ const server = createServer(async (request, response) => {
     return send(400, { error: 'invalid-body' });
   }
   try {
+    if (isPush) {
+      const encoded = payload.message?.data;
+      if (typeof encoded !== 'string') return send(400, { error: 'invalid-notification' });
+      let event;
+      try {
+        event = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
+      } catch {
+        return send(400, { error: 'invalid-notification' });
+      }
+      if (event?.packageName === 'com.chatmiu.app' && event.subscriptionNotification) {
+        await vip.refreshFromNotification(event.subscriptionNotification.purchaseToken);
+      }
+      return send(200, { received: true });
+    }
+    if (request.url === '/vip-status') {
+      return send(200, { vip: await vip.refresh(user.uid) });
+    }
+    if (payload.productId === vipProductId) {
+      if (request.url === '/prepare') return send(200, { accountId: playAccountId(user.uid) });
+      const membership = await vip.redeem(user.uid, payload.purchaseToken);
+      return membership ? send(200, membership) : send(409, { error: 'unverified-subscription' });
+    }
     const result = request.url === '/prepare'
       ? await service.prepare(user.uid, payload.productId)
       : await service.redeem(user.uid, payload.productId, payload.purchaseToken);
