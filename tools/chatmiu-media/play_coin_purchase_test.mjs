@@ -59,7 +59,7 @@ function fixture({ state = 'PURCHASED', testPurchase = false, failConsume = fals
       };
     },
   };
-  return { service: createPlayCoinService({ db, publisher, testUid: 'buyer' }), writes };
+  return { service: createPlayCoinService({ db, publisher }), writes };
 }
 
 test('one Play purchase credits the wallet once and survives a consumption retry', async () => {
@@ -86,9 +86,11 @@ test('wrong account, wrong product, pending and canceled purchases credit nothin
   }
 });
 
-test('license test purchases only credit an isolated test wallet', async () => {
+test('license test purchases are rejected without crediting a wallet', async () => {
   const { service, writes } = fixture({ testPurchase: true });
-  assert.deepEqual(await service.redeem('buyer', 'coin_pack_75', 'receipt'), { coins: 75, test: true });
-  assert.ok(writes.includes('chatmiuPlayTestWallets/buyer'));
-  assert.ok(!writes.some(path => path.startsWith('chatmiuWallets/')));
+  await assert.rejects(service.redeem('buyer', 'coin_pack_75', 'receipt'), {
+    status: 409,
+    message: 'unverified-purchase',
+  });
+  assert.deepEqual(writes, []);
 });
