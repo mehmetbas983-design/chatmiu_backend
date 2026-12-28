@@ -29,6 +29,9 @@ const pushEmail = process.env.CHATMIU_PLAY_PUSH_EMAIL;
 
 const server = createServer(async (request, response) => {
   const send = (status, body) => {
+    if (request.method === 'POST' && request.url === '/redeem') {
+      console.info('Play redemption completed', status, body.error ?? 'delivered');
+    }
     response.writeHead(status, {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',

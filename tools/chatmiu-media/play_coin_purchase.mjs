@@ -45,14 +45,14 @@ export function createPlayCoinService({ db, publisher }) {
         purchase.obfuscatedExternalAccountId !== playAccountId(uid) ||
         items?.length !== 1 || item.productId !== productId ||
         !Number.isSafeInteger(offer?.quantity) || offer.quantity < 1 ||
-        !Number.isSafeInteger(unitCoins * offer.quantity) ||
-        test) {
+        !Number.isSafeInteger(unitCoins * offer.quantity)) {
       throw new CoinPurchaseError(409, 'unverified-purchase');
     }
     const coins = unitCoins * offer.quantity;
     const key = createHash('sha256').update(token).digest('hex');
     const receipt = db.doc(`chatmiuPlayCoinReceipts/${key}`);
-    const wallet = db.doc(`chatmiuWallets/${uid}`);
+    const walletCollection = test ? 'chatmiuPlayTestWallets' : 'chatmiuWallets';
+    const wallet = db.doc(`${walletCollection}/${uid}`);
     const consumed = offer.consumptionState === 'CONSUMPTION_STATE_CONSUMED';
 
     await db.runTransaction(async tx => {

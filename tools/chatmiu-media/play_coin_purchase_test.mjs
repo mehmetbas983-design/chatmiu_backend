@@ -86,11 +86,11 @@ test('wrong account, wrong product, pending and canceled purchases credit nothin
   }
 });
 
-test('license test purchases are rejected without crediting a wallet', async () => {
+test('a verified license test purchase credits only the test wallet once', async () => {
   const { service, writes } = fixture({ testPurchase: true });
-  await assert.rejects(service.redeem('buyer', 'coin_pack_75', 'receipt'), {
-    status: 409,
-    message: 'unverified-purchase',
-  });
-  assert.deepEqual(writes, []);
+  assert.deepEqual(await service.redeem('buyer', 'coin_pack_75', 'receipt'), { coins: 75, test: true });
+  assert.deepEqual(await service.redeem('buyer', 'coin_pack_75', 'receipt'), { coins: 75, test: true });
+  assert.equal(writes.filter(path => path === 'chatmiuPlayTestWallets/buyer').length, 1);
+  assert.equal(writes.filter(path => path.startsWith('chatmiuPlayTestWallets/buyer/ledger/')).length, 1);
+  assert.equal(writes.some(path => path.startsWith('chatmiuWallets/')), false);
 });
