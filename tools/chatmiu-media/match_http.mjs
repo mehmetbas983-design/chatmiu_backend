@@ -29,7 +29,7 @@ export function matchHttpHandler({ deployment, auth, db, video }) {
     if (deployment.readinessOnly) return send(503, {error: 'match-service-disabled'});
     if (request.method === 'OPTIONS') return send(204);
     if (request.method !== 'POST' || !['/match', '/chat-open', '/gender-correction', '/test-purchase', '/video-token', '/video-report', '/video-block', '/account-deletion-request', '/voice-room-token'].includes(request.url)) return send(404);
-    // test-purchase allowed in cloud for testing before release
+    if (deployment.cloud && request.url === '/test-purchase') return send(404);
     const genderCorrection = request.url === '/gender-correction';
     const voiceRoomToken = request.url === '/voice-room-token';
     if (genderCorrection && !deployment.cloud) return send(404);

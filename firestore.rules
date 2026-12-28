@@ -367,7 +367,14 @@ service cloud.firestore {
     }
 
     match /chatmiuWallets/{uid} {
-      allow get, create, update: if admin() || owner(uid) && chatmiuAccount();
+      allow get: if admin() || owner(uid) && chatmiuAccount();
+      allow create: if (admin() || owner(uid) && chatmiuAccount())
+        && request.resource.data.get('purchased', 0) == 0;
+      allow update: if (admin() || owner(uid) && chatmiuAccount())
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['purchased'])
+          || (request.resource.data.get('purchased', -1) is int
+            && request.resource.data.purchased >= 0
+            && request.resource.data.purchased <= resource.data.get('purchased', 0)));
 
       match /ledger/{entry} {
         allow get, list, create: if admin() || owner(uid) && chatmiuAccount();
