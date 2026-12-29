@@ -4,6 +4,7 @@ import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
 import { GoogleAuth, OAuth2Client } from 'google-auth-library';
 import { CoinPurchaseError, createPlayCoinService } from './play_coin_purchase.mjs';
+import { ReferralError, createReferralService } from './play_referrals.mjs';
 import { createPlayVipService, playAccountId, playPublisherScope, vipProductId } from './play_subscription.mjs';
 
 const firebaseCredentials = process.env.FIREBASE_SERVICE_ACCOUNT
@@ -23,6 +24,10 @@ const publisher = new GoogleAuth({
 const db = getFirestore(app);
 const service = createPlayCoinService({ db, publisher });
 const vip = createPlayVipService({ db, publisher });
+const integrity = new GoogleAuth({
+  credentials: publisherCredentials, scopes: ['https://www.googleapis.com/auth/playintegrity'],
+});
+const referrals = createReferralService({ db, auth, integrity });
 const pushAuth = new OAuth2Client();
 const pushAudience = process.env.CHATMIU_PLAY_PUSH_AUDIENCE;
 const pushEmail = process.env.CHATMIU_PLAY_PUSH_EMAIL;
@@ -41,7 +46,10 @@ const server = createServer(async (request, response) => {
   if (request.method === 'GET' && request.url === '/healthz') {
     return send(200, { status: 'ok' });
   }
-  if (request.method !== 'POST' || !['/prepare', '/redeem', '/vip-status', '/play-notifications'].includes(request.url)) {
+  if (request.method !== 'POST' || ![
+    '/prepare', '/redeem', '/vip-status', '/play-notifications', '/referral-link', '/referral-claim',
+    '/campaign-status',
+  ].includes(request.url)) {
     return send(404, { error: 'not-found' });
   }
   const bearer = request.headers.authorization;
@@ -68,7 +76,7 @@ const server = createServer(async (request, response) => {
     let size = 0;
     for await (const chunk of request.iterator({ destroyOnReturn: false })) {
       size += chunk.length;
-      if (size > 8192) {
+      if (size > (request.url === '/referral-claim' ? 24000 : 8192)) {
         request.resume();
         return send(413, { error: 'body-too-large' });
       }
@@ -92,7 +100,19 @@ const server = createServer(async (request, response) => {
       if (event?.packageName === 'com.chatmiu.app' && event.subscriptionNotification) {
         await vip.refreshFromNotification(event.subscriptionNotification.purchaseToken);
       }
+      if (event?.packageName === 'com.chatmiu.app' && event.voidedPurchaseNotification) {
+        await service.refund(event.voidedPurchaseNotification);
+      }
       return send(200, { received: true });
+    }
+    if (request.url === '/referral-link') {
+      return send(200, await referrals.issue(user.uid, payload.device));
+    }
+    if (request.url === '/referral-claim') {
+      return send(200, await referrals.claim(user.uid, payload));
+    }
+    if (request.url === '/campaign-status') {
+      return send(200, await service.campaignStatus(user.uid));
     }
     if (request.url === '/vip-status') {
       return send(200, { vip: await vip.refresh(user.uid) });
@@ -107,7 +127,9 @@ const server = createServer(async (request, response) => {
       : await service.redeem(user.uid, payload.productId, payload.purchaseToken);
     return send(200, result);
   } catch (error) {
-    if (error instanceof CoinPurchaseError) return send(error.status, { error: error.message });
+    if (error instanceof CoinPurchaseError || error instanceof ReferralError) {
+      return send(error.status, { error: error.message });
+    }
     const upstreamStatus = error?.response?.status;
     console.warn('Play coin request failed', request.url, Number(upstreamStatus) || 'unavailable');
     return send(503, { error: 'play-verification-unavailable' });
