@@ -82,6 +82,7 @@ export function createPlayVipService({ db, publisher }) {
 
     const entitlement = record(uid);
     const profile = db.doc(`users/${uid}`);
+    const badges = db.doc(`chatmiuPublicProfiles/${uid}/showcase/badges`);
     return db.runTransaction(async tx => {
       const current = await tx.get(entitlement);
       const currentToken = current.get('purchaseToken');
@@ -91,6 +92,7 @@ export function createPlayVipService({ db, publisher }) {
         if (purchaseToken === currentToken && checkedAt >= (current.get('checkedAt') ?? 0)) {
           tx.set(entitlement, { expiresAt: null, checkedAt }, { merge: true });
           tx.set(profile, { vip: false, vipExpiresAt: null }, { merge: true });
+          tx.set(badges, { vipExpiresAt: null }, { merge: true });
           return null;
         }
         return allowAcknowledgement ? null : active;
@@ -101,6 +103,7 @@ export function createPlayVipService({ db, publisher }) {
 
       const expiresAt = Timestamp.fromMillis(verified.expiresAt);
       tx.set(entitlement, { purchaseToken, purchaseKey: purchaseKey(purchaseToken), expiresAt, checkedAt });
+      tx.set(badges, { vipExpiresAt: expiresAt }, { merge: true });
       tx.set(profile, {
         vip: true, vipExpiresAt: expiresAt,
         ...(currentToken !== purchaseToken ? { vipStartedAt: FieldValue.serverTimestamp() } : {}),

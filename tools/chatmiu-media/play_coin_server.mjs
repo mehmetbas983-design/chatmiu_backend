@@ -44,7 +44,7 @@ const server = createServer(async (request, response) => {
     response.end(JSON.stringify(body));
   };
   if (request.method === 'GET' && request.url === '/healthz') {
-    return send(200, { status: 'ok' });
+    return send(200, { status: 'ok', version: 'vip-badges-1' });
   }
   if (request.method !== 'POST' || ![
     '/prepare', '/redeem', '/vip-status', '/play-notifications', '/referral-link', '/referral-claim',
