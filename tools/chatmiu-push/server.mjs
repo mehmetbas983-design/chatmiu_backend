@@ -35,12 +35,12 @@ const messageBody = new Map([
   ['ru', 'У вас новое сообщение.'],
 ]);
 
-async function register(uid, { installation, token, language }) {
+async function register(uid, { installation, token, language, messageSound }) {
   if (typeof installation !== 'string' || !/^[A-Za-z0-9_-]{32}$/.test(installation) ||
       typeof token !== 'string' || !/^[A-Za-z0-9_:-]{20,512}$/.test(token)) return 400;
   const key = createHash('sha256').update(installation).digest('hex');
   await installations.doc(key).set({
-    uid, token, language: messageBody.has(language) ? language : 'tr',
+    uid, token, customPing: messageSound === 'chatmiu_ping', language: messageBody.has(language) ? language : 'tr',
     updatedAt: FieldValue.serverTimestamp(),
   });
   return 204;
@@ -97,7 +97,9 @@ async function send(uid, { peer, messageId }) {
       android: {
         priority: 'high',
         ttl: 60 * 60 * 1000,
-        notification: { channelId: 'chatmiu_messages', tag: messageId, defaultSound: true },
+        notification: byToken.get(token)[0].get('customPing') === true
+          ? { channelId: 'chatmiu_messages_v2', tag: messageId, sound: 'chatmiu_ping' }
+          : { channelId: 'chatmiu_messages', tag: messageId, defaultSound: true },
       },
     })));
   } catch (error) {
