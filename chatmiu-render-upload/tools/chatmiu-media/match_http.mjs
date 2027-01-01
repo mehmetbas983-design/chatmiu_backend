@@ -1,5 +1,5 @@
 import { FieldValue } from 'firebase-admin/firestore';
-import { correctDeclaredGender, match, openChat, testPurchase } from './match.mjs';
+import { correctDeclaredGender, match, openChat } from './match.mjs';
 
 const actions = new Set(['join', 'poll', 'leave', 'message']);
 
@@ -10,7 +10,11 @@ export function matchHttpHandler({ deployment, auth, db, video }) {
       response.end(JSON.stringify(value));
     };
     if (['GET', 'HEAD'].includes(request.method) && ['/', '/healthz', '/health'].includes(request.url)) {
-      return send(200, { status: 'ok' });
+      return send(200, {
+        status: 'ok',
+        matching: 'same-card-opposite-gender',
+        billing: 'admission-v1'
+      });
     }
     const origin = request.headers.origin;
     if (origin) {
@@ -27,8 +31,7 @@ export function matchHttpHandler({ deployment, auth, db, video }) {
     }
     if (deployment.readinessOnly) return send(503, {error: 'match-service-disabled'});
     if (request.method === 'OPTIONS') return send(204);
-    if (request.method !== 'POST' || !['/match', '/chat-open', '/gender-correction', '/test-purchase', '/video-token', '/video-report', '/video-block', '/account-deletion-request', '/voice-room-token'].includes(request.url)) return send(404);
-    // test-purchase allowed in cloud for testing before release
+    if (request.method !== 'POST' || !['/match', '/chat-open', '/gender-correction', '/video-token', '/video-report', '/video-block', '/account-deletion-request', '/voice-room-token'].includes(request.url)) return send(404);
     const genderCorrection = request.url === '/gender-correction';
     const voiceRoomToken = request.url === '/voice-room-token';
     if (genderCorrection && !deployment.cloud) return send(404);
@@ -139,10 +142,6 @@ export function matchHttpHandler({ deployment, auth, db, video }) {
       }
       if (request.url === '/chat-open') {
         const result = await openChat(db, token.uid, body.peerUid, deployment.cloud);
-        return send(result.error ? 409 : 200, result);
-      }
-      if (request.url === '/test-purchase') {
-        const result = await testPurchase(db, token.uid, body.packageId, body.operation);
         return send(result.error ? 409 : 200, result);
       }
       if (request.url.startsWith('/video-')) {
